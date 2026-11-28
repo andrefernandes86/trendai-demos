@@ -182,8 +182,10 @@ services:
     build:
       context: ./tools/ai-target
     container_name: trendai-ai-target
-    ports:
-      - "${AI_TARGET_BIND:-0.0.0.0}:${AI_TARGET_PORT:-8090}:8090"
+    # The vulnerable assistants are reached ONLY through the Demo Center portal
+    # (behind login) at /tool/ai-target. The public, no-login :8090 target is
+    # intentionally not published. To expose it for an external red-team tool
+    # on a lab network, add a ports mapping for 8090 (lab only, never public).
     environment:
       LLM_PROVIDER: ${AI_TARGET_LLM_PROVIDER:-ollama}
       LLM_BASE_URL: ${AI_TARGET_LLM_URL:-http://ollama:11434}
