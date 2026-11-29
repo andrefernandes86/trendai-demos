@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TrendAI Solutions Demo Center</title>
+  <link rel="icon" href="/logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" />
+  <link rel="stylesheet" href="/ui/light.css" />
+</head>
+<body>
+  <div class="app" id="app" hidden>
+    <header class="topbar">
+      <a class="brand" href="/"><span class="brand-mark">AI</span><span style="display:flex;flex-direction:column;line-height:1.1"><span class="brand-name">TrendAI</span><span class="brand-sub">Vision One · Demo Center</span></span></a>
+      <div class="spacer"></div>
+      <div class="right"><a class="quiet" href="/stories">Browse all demos</a><a class="faint" href="/tools">Admin</a></div>
+    </header>
+    <main class="stage center">
+      <div style="max-width:680px;display:flex;flex-direction:column;align-items:center;gap:22px">
+        <span class="pill">Interactive security demos</span>
+        <h1 class="hero">See how TrendAI protects<br>a company like yours</h1>
+        <p class="lead big">We'll ask three quick questions, then walk you through real attacks on a company like yours — and show exactly what Trend Vision One stops.</p>
+        <div class="actions" style="justify-content:center;margin-top:6px">
+          <a class="btn primary lg" href="/guided">Start the guided demo <span id="a1"></span></a>
+          <a class="btn" href="/stories">Browse on my own</a>
+        </div>
+        <span class="small muted">Takes about 60 seconds to set up · all data is fictional</span>
+        <div style="display:flex;flex-wrap:wrap;gap:28px;justify-content:center;margin-top:28px;padding-top:26px;border-top:1px solid var(--border);width:100%" id="facts"></div>
+      </div>
+    </main>
+  </div>
+  <script src="/center.js"></script>
+  <script src="/demos.js"></script>
+  <script src="/ui/guided.js"></script>
+  <script>
+    (async () => {
+      const s = await TG.guard(); if (!s) return;
+      document.getElementById('a1').innerHTML = TG.icon('arrow', 18);
+      const C = window.TRENDAI_CENTER;
+      const nStories = C.INDUSTRIES.reduce((a, i) => a + i.stories.length, 0);
+      document.getElementById('facts').innerHTML = [
+        ['bank', C.INDUSTRIES.length + ' industries'],
+        ['other', nStories + ' guided demos'],
+        ['gov', 'Every Vision One solution'],
+      ].map(([ic, t]) => `<div style="display:flex;align-items:center;gap:9px;font-size:13.5px;color:var(--body)"><span style="color:var(--red)">${TG.icon(ic, 18)}</span>${TG.esc(t)}</div>`).join('');
+      document.getElementById('app').hidden = false;
+    })();
+  </script>
+</body>
+</html>

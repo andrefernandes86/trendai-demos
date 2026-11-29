@@ -299,7 +299,11 @@ function shellPage(name) {
     sendPage(res, name);
   };
 }
-app.get(['/', '/index.html'], shellPage('center.html'));
+app.get(['/', '/index.html'], shellPage('welcome.html'));
+app.get(['/guided', '/guided.html'], shellPage('guided.html'));
+app.get(['/plan', '/plan.html'], shellPage('plan.html'));
+app.get(['/run', '/run.html'], shellPage('run.html'));
+app.get(['/browse'], shellPage('center.html'));
 app.get(['/tools', '/dashboard', '/dashboard.html'], shellPage('dashboard.html'));
 app.get(['/stories', '/stories.html'], shellPage('stories.html'));
 app.get(['/solutions', '/solutions.html'], shellPage('solutions.html'));

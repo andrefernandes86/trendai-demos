@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Running your demo · TrendAI Demo Center</title>
+  <link rel="icon" href="/logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" />
+  <link rel="stylesheet" href="/ui/light.css" />
+</head>
+<body>
+  <div class="app" id="app" hidden></div>
+  <script src="/center.js"></script>
+  <script src="/demos.js"></script>
+  <script src="/ui/guided.js"></script>
+  <script>
+    (async () => {
+      const s = await TG.guard(); if (!s) return;
+      const { esc, icon } = TG;
+      const C = window.TRENDAI_CENTER;
+      const plan = TG.store.get('plan', null);
+      if (!plan) { location.href = '/guided'; return; }
+      const ind = C.INDUSTRIES.find((i) => i.id === plan.industry) || C.INDUSTRIES[0];
+      const byId = {}; C.INDUSTRIES.forEach((i) => i.stories.forEach((st) => { byId[st.id] = st; }));
+      const stories = plan.storyIds.map((id) => byId[id]).filter(Boolean);
+      const app = document.getElementById('app');
+      const demo = (tid) => (window.TRENDAI_DEMOS || []).find((d) => d.id === tid);
+      const ACTIONS = {
+        'enable-protection': { label: 'Open TrendAI protection', href: '/tool/ai-target' },
+        'prompt-check': { label: 'Open the assistant', href: '/tool/ai-target' },
+        'lab-k8s': { label: 'Open Settings', href: '/connections' },
+      };
+      function stepAction(st) {
+        if (st.tool) { const d = demo(st.tool); return d ? { label: 'Open ' + (d.short || d.title), href: '/tool/' + st.tool } : { note: 'Runs on the demo host — ask your TrendAI contact to trigger it, or enable the attack-sim profile.' }; }
+        if (st.action && ACTIONS[st.action]) return ACTIONS[st.action];
+        return {};
+      }
+
+      const progress = TG.store.get('run.' + plan.storyIds.join('-'), {});
+      const save = () => TG.store.set('run.' + plan.storyIds.join('-'), progress);
+      let cur = 0;
+
+      function render() {
+        app.hidden = false;
+        if (cur >= stories.length) return renderDone();
+        const st = stories[cur];
+        const steps = st.steps || [];
+        const doneKey = (n) => st.id + ':' + n;
+        app.innerHTML = TG.topbar({ dots: { total: stories.length, done: cur, label: `Demo ${cur + 1} of ${stories.length}` }, exitHref: '/plan', right: `<a class="quiet" href="/plan">End demo</a>` }) + `
+          <div class="run-wrap">
+            <aside class="run-rail" aria-label="Your demos">
+              <span class="small muted" style="padding:4px 8px;text-transform:uppercase;letter-spacing:.06em">Your demos</span>
+              ${stories.map((x, i) => `<div class="r ${i === cur ? 'on' : (i < cur ? 'done' : '')}"><span class="n">${i < cur ? '✓' : i + 1}</span><span class="t">${esc(x.title)}</span></div>`).join('')}
+            </aside>
+            <section class="run-main">
+              <div style="display:flex;flex-direction:column;gap:8px">
+                <span class="eyebrow">Demo ${cur + 1} · ${esc(TG.solName(st.solution))}</span>
+                <h1 style="font-size:26px">${esc(st.title)}</h1>
+                <p class="lead">${esc(st.summary)}</p>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:10px" id="steps"></div>
+              <div class="actions between" style="padding-top:4px">
+                ${cur > 0 ? '<button class="btn" id="prev" type="button">← Previous demo</button>' : '<span></span>'}
+                <button class="btn primary" id="next" type="button">${cur < stories.length - 1 ? 'Next demo' : 'Finish'} ${icon('arrow', 17)}</button>
+              </div>
+            </section>
+          </div>`;
+        document.getElementById('steps').innerHTML = steps.map((step, n) => {
+          const a = stepAction(step);
+          const done = !!progress[doneKey(n)];
+          return `<div class="plan-item" style="padding:16px">
+            <span class="num${done ? '' : ' muted'}" style="width:26px;height:26px;font-size:13px">${done ? '✓' : n + 1}</span>
+            <div class="body">
+              <span style="font-size:14.5px;font-weight:600">${esc(step.title)}</span>
+              <span class="small" style="color:var(--muted);line-height:1.5"><b style="color:var(--body)">What you'll see:</b> ${esc(step.expect)}</span>
+              <div class="chips">${step.console ? `<span class="chip">Vision One: ${esc(step.console)}</span>` : ''}</div>
+              ${a.note ? `<div class="note" style="margin-top:4px"><span class="ic">${icon('other', 16)}</span><div>${esc(a.note)}</div></div>` : ''}
+              <div class="actions" style="margin-top:4px">
+                ${a.href ? `<a class="btn sm primary" href="${a.href}" target="_blank" rel="noopener">${esc(a.label)}</a>` : ''}
+                <button class="btn sm" type="button" data-done="${n}">${done ? 'Done ✓' : 'Mark done'}</button>
+              </div>
+            </div>
+          </div>`;
+        }).join('');
+        app.querySelectorAll('[data-done]').forEach((b) => b.onclick = () => { const k = doneKey(+b.dataset.done); progress[k] = !progress[k]; save(); render(); });
+        const prev = document.getElementById('prev'); if (prev) prev.onclick = () => { cur--; render(); window.scrollTo(0, 0); };
+        document.getElementById('next').onclick = () => { cur++; render(); window.scrollTo(0, 0); };
+      }
+
+      function renderDone() {
+        app.innerHTML = TG.topbar({ dots: { total: stories.length, done: stories.length, label: 'Complete' }, right: '<a class="quiet" href="/">Home</a>' }) + `
+          <main class="stage center"><div style="max-width:560px;display:flex;flex-direction:column;align-items:center;gap:18px">
+            <span class="pill">Demo complete</span>
+            <h1>That's the ${esc(ind.company)} walkthrough</h1>
+            <p class="lead big">You ran ${stories.length} demo${stories.length > 1 ? 's' : ''} across ${esc([...new Set(stories.map((x) => TG.solName(x.solution)))].join(', '))}. Everything you saw was blocked or detected by Trend Vision One.</p>
+            <div class="actions" style="justify-content:center">
+              <a class="btn primary" href="/plan">Review the plan</a>
+              <a class="btn" href="/guided">Build another demo</a>
+            </div>
+          </div></main>`;
+      }
+      render();
+    })();
+  </script>
+</body>
+</html>

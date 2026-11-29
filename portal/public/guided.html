@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Guided demo · TrendAI Demo Center</title>
+  <link rel="icon" href="/logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" />
+  <link rel="stylesheet" href="/ui/light.css" />
+</head>
+<body>
+  <div class="app" id="app" hidden></div>
+  <script src="/center.js"></script>
+  <script src="/demos.js"></script>
+  <script src="/ui/guided.js"></script>
+  <script>
+    (async () => {
+      const s = await TG.guard(); if (!s) return;
+      const { esc, icon } = TG;
+      const C = window.TRENDAI_CENTER;
+      const app = document.getElementById('app');
+      const IND_ICON = { finance: 'bank', healthcare: 'heart', manufacturing: 'factory', retail: 'cart', public: 'gov' };
+      const SIZE = ['Enterprise (5,000+)', 'Mid-market (500–5,000)', 'Small (under 500)'];
+      const AUD = ['Mixed — technical & leadership', 'Technical / security team', 'Security leadership (CISO)'];
+
+      const state = TG.store.get('guided', { industry: C.INDUSTRIES[0].id, size: SIZE[0], audience: AUD[0], goals: ['ai', 'file', 'cloud'], minutes: 30, depth: 'Hands-on' });
+      let step = 1;
+
+      function render() {
+        app.hidden = false;
+        if (step === 1) renderStep1(); else renderStep2();
+      }
+
+      function renderStep1() {
+        app.innerHTML = TG.topbar({ progressPct: 33, stepLabel: 'Step 1 of 3', exitHref: '/' }) + `
+          <main class="stage"><div class="col">
+            <div class="head-center"><span class="eyebrow">About you</span><h1>What kind of organisation are you?</h1><p class="lead">We'll use a company and data that look like yours, and the attacks that matter most for your sector.</p></div>
+            <div class="grid c2" id="inds"></div>
+            <div class="grid c2">
+              <label style="display:flex;flex-direction:column;gap:6px"><span class="field-label">Organisation size</span><select id="size" class="btn" style="justify-content:flex-start">${SIZE.map((x) => `<option ${x === state.size ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>
+              <label style="display:flex;flex-direction:column;gap:6px"><span class="field-label">Who's watching this demo?</span><select id="aud" class="btn" style="justify-content:flex-start">${AUD.map((x) => `<option ${x === state.audience ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>
+            </div>
+          </div></main>
+          <footer class="footbar"><a class="btn" href="/">Back</a><a class="btn primary" id="next">Continue ${icon('arrow', 17)}</a></footer>`;
+        const grid = document.getElementById('inds');
+        grid.innerHTML = C.INDUSTRIES.map((i) => `
+          <label class="opt${i.id === state.industry ? ' sel' : ''}" data-ind="${i.id}">
+            <span class="ic">${icon(IND_ICON[i.id] || 'other', 22)}</span>
+            <span class="grow"><span class="t">${esc(i.name)}</span><span class="d">${esc(i.company)}</span></span>
+            <input type="radio" name="ind" ${i.id === state.industry ? 'checked' : ''} aria-label="${esc(i.name)}">
+          </label>`).join('') + `
+          <label class="opt${state.industry === 'other' ? ' sel' : ''}" data-ind="other"><span class="ic">${icon('other', 22)}</span><span class="grow"><span class="t">Other / general</span><span class="d">A mixed scenario</span></span><input type="radio" name="ind" ${state.industry === 'other' ? 'checked' : ''} aria-label="Other"></label>`;
+        grid.querySelectorAll('[data-ind]').forEach((el) => el.onclick = () => { state.industry = el.dataset.ind; renderStep1(); });
+        document.getElementById('size').onchange = (e) => state.size = e.target.value;
+        document.getElementById('aud').onchange = (e) => state.audience = e.target.value;
+        document.getElementById('next').onclick = () => { step = 2; render(); };
+      }
+
+      function renderStep2() {
+        app.innerHTML = TG.topbar({ progressPct: 66, stepLabel: 'Step 2 of 3', exitHref: '/' }) + `
+          <main class="stage"><div class="col wide">
+            <div class="head-center"><span class="eyebrow">Your goals</span><h1>What do you most want to see?</h1><p class="lead">Pick as many as you like. We'll choose the demos that show these, and the Trend Vision One solutions behind them.</p></div>
+            <div class="grid c2" id="goals"></div>
+            <div class="grid c2">
+              <div style="display:flex;flex-direction:column;gap:8px"><span class="field-label">How much time do you have?</span><div class="seg" id="time">${[15, 30, 60].map((m) => `<label class="${state.minutes === m ? 'on' : ''}" data-min="${m}"><input type="radio" name="t" ${state.minutes === m ? 'checked' : ''}>${m} min</label>`).join('')}</div></div>
+              <div style="display:flex;flex-direction:column;gap:8px"><span class="field-label">Depth</span><div class="seg" id="depth">${['Hands-on', 'Overview'].map((d) => `<label class="${state.depth === d ? 'on' : ''}" data-depth="${d}"><input type="radio" name="d" ${state.depth === d ? 'checked' : ''}>${d}</label>`).join('')}</div></div>
+            </div>
+          </div></main>
+          <footer class="footbar"><a class="btn" id="back">Back</a><span class="small muted" id="count"></span><a class="btn primary" id="go">Build my demo ${icon('arrow', 17)}</a></footer>`;
+        const grid = document.getElementById('goals');
+        grid.innerHTML = TG.GOALS.map((g) => `
+          <label class="opt check${state.goals.includes(g.id) ? ' sel' : ''}" data-goal="${g.id}">
+            <input type="checkbox" ${state.goals.includes(g.id) ? 'checked' : ''} aria-label="${esc(g.title)}">
+            <span class="grow"><span class="t">${esc(g.title)}</span><span class="d">${esc(g.desc)}</span></span>
+          </label>`).join('');
+        const updateCount = () => { document.getElementById('count').textContent = `${state.goals.length} priorit${state.goals.length === 1 ? 'y' : 'ies'} selected`; };
+        // The <label> wraps the <input>, so a click natively toggles the checkbox and fires one `change`.
+        grid.querySelectorAll('[data-goal]').forEach((el) => {
+          const inp = el.querySelector('input'); const g = el.dataset.goal;
+          inp.onchange = () => { const on = inp.checked; const i = state.goals.indexOf(g); if (on && i < 0) state.goals.push(g); else if (!on && i >= 0) state.goals.splice(i, 1); el.classList.toggle('sel', on); updateCount(); };
+        });
+        document.getElementById('time').querySelectorAll('[data-min]').forEach((el) => el.onclick = () => { state.minutes = +el.dataset.min; document.getElementById('time').querySelectorAll('label').forEach((l) => l.classList.toggle('on', l === el)); });
+        document.getElementById('depth').querySelectorAll('[data-depth]').forEach((el) => el.onclick = () => { state.depth = el.dataset.depth; document.getElementById('depth').querySelectorAll('label').forEach((l) => l.classList.toggle('on', l === el)); });
+        document.getElementById('back').onclick = () => { step = 1; render(); };
+        document.getElementById('go').onclick = () => { TG.store.set('guided', state); location.href = '/plan'; };
+        updateCount();
+      }
+
+      render();
+    })();
+  </script>
+</body>
+</html>

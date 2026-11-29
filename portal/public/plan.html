@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Your tailored demo · TrendAI Demo Center</title>
+  <link rel="icon" href="/logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" />
+  <link rel="stylesheet" href="/ui/light.css" />
+</head>
+<body>
+  <div class="app" id="app" hidden></div>
+  <script src="/center.js"></script>
+  <script src="/demos.js"></script>
+  <script src="/ui/guided.js"></script>
+  <script>
+    (async () => {
+      const s = await TG.guard(); if (!s) return;
+      const { esc, icon } = TG;
+      const ans = TG.store.get('guided', null);
+      if (!ans) { location.href = '/guided'; return; }
+      const rec = TG.recommend(ans);
+      const app = document.getElementById('app');
+      const included = new Set(rec.stories.map((x) => x.id));
+
+      function render() {
+        const chosen = rec.stories.filter((x) => included.has(x.id));
+        const total = chosen.reduce((a, x) => a + x.minutes, 0);
+        app.hidden = false;
+        app.innerHTML = TG.topbar({ progressPct: 100, stepLabel: 'Ready', exitHref: '/' }) + `
+          <main class="stage"><div class="col wide">
+            <div style="display:flex;flex-direction:column;gap:12px">
+              <span class="eyebrow">Your tailored demo</span>
+              <h1>${esc(rec.industry.company)} — tailored to your goals</h1>
+              <div class="chips">
+                <span class="chip">${esc(rec.industry.name)}</span>
+                <span class="chip">${esc((ans.audience || '').split('—').pop().trim() || 'Mixed')}</span>
+                <span class="chip">${esc(ans.depth || 'Hands-on')}</span>
+                <span class="chip red solid" id="estimate">≈ ${total} min · ${chosen.length} demos</span>
+              </div>
+              <p class="lead">Based on your answers, here's your sequence. Drop any step, then start.</p>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:12px" id="list"></div>
+            <div class="actions between" style="padding-top:4px">
+              <a class="btn" href="/guided">Adjust answers</a>
+              <div class="actions">
+                <button class="btn" type="button" id="save">Save / share</button>
+                <button class="btn primary" type="button" id="start">Start guided demo ${icon('arrow', 17)}</button>
+              </div>
+            </div>
+            <div class="msg" id="msg"></div>
+          </div></main>`;
+        document.getElementById('list').innerHTML = rec.stories.map((st, n) => `
+          <div class="plan-item" style="${included.has(st.id) ? '' : 'opacity:.55'}">
+            <span class="num${included.has(st.id) ? '' : ' muted'}">${n + 1}</span>
+            <div class="body">
+              <div class="row-between"><span style="font-size:15.5px;font-weight:600">${esc(st.title)}</span><span class="small muted">~${st.minutes} min</span></div>
+              <p class="lead small" style="color:var(--muted)">${esc(st.summary)}</p>
+              <span class="chip red" style="align-self:flex-start">${esc(TG.solName(st.solution))}</span>
+            </div>
+            <input type="checkbox" ${included.has(st.id) ? 'checked' : ''} data-id="${st.id}" aria-label="Include ${esc(st.title)}" style="accent-color:var(--red);width:17px;height:17px;margin-top:6px">
+          </div>`).join('');
+        app.querySelectorAll('[data-id]').forEach((c) => c.onchange = () => { if (c.checked) included.add(c.dataset.id); else included.delete(c.dataset.id); render(); });
+        document.getElementById('start').onclick = () => {
+          const ids = rec.stories.filter((x) => included.has(x.id)).map((x) => x.id);
+          if (!ids.length) { document.getElementById('msg').textContent = 'Keep at least one demo to start.'; return; }
+          TG.store.set('plan', { industry: rec.industry.id, storyIds: ids });
+          location.href = '/run';
+        };
+        document.getElementById('save').onclick = () => {
+          const url = location.origin + '/guided';
+          navigator.clipboard?.writeText(url).then(() => { document.getElementById('msg').textContent = 'Link copied — anyone can run this guided demo.'; }, () => {});
+        };
+      }
+      render();
+    })();
+  </script>
+</body>
+</html>
