@@ -791,16 +791,22 @@ function mount(app, jsonParser, tenancy, onEvent) {
   app.post('/api/campaigns/run', jsonParser, W, async (rq, rs) => {
     const pb = PLAYBOOK_BY_ID[String((rq.body || {}).playbook || '')];
     if (!pb) return rs.status(400).json({ error: 'Unknown playbook' });
-    const busy = await T(rq, (c) => c.query("SELECT 1 FROM campaign_run WHERE status='running' AND created_at > now() - interval '30 minutes'"));
-    if (busy.rowCount) return rs.status(409).json({ error: 'A unified demo is already running in this workspace' });
     let deployment = null;
     if ((rq.body || {}).deploymentId) {
       const d = await T(rq, (c) => c.query("SELECT * FROM lab_deployment WHERE id=$1 AND status='ready'", [rq.body.deploymentId])).catch(() => ({ rowCount: 0 }));
       if (!d.rowCount) return rs.status(400).json({ error: 'That lab is not ready' });
       deployment = d.rows[0];
     }
-    const row = await T(rq, (c) => c.query('INSERT INTO campaign_run(tenant_id, playbook, deployment_id, requested_by) VALUES($1,$2,$3,$4) RETURNING *',
-      [rq.tenantId, pb.id, deployment ? deployment.id : null, rq.auth.login]));
+    // The unique index campaign_one_running makes "one at a time" atomic:
+    // a concurrent second request fails here instead of starting twice.
+    let row;
+    try {
+      row = await T(rq, (c) => c.query('INSERT INTO campaign_run(tenant_id, playbook, deployment_id, requested_by) VALUES($1,$2,$3,$4) RETURNING *',
+        [rq.tenantId, pb.id, deployment ? deployment.id : null, rq.auth.login]));
+    } catch (e) {
+      if (e.code === '23505') return rs.status(409).json({ error: 'A unified demo is already running in this workspace' });
+      throw e;
+    }
     if (onEvent) onEvent(rq.tenantId, { tool: 'console', event: `Unified demo started: ${pb.name}`, detail: deployment ? deployment.name : 'built-in lab', source: rq.auth.login });
     runCampaign(rq.tenantId, row.rows[0], pb, deployment, rq.auth.login).catch(() => {});
     rs.status(202).json({ id: row.rows[0].id, seq: row.rows[0].seq });
@@ -836,4 +842,15 @@ function mount(app, jsonParser, tenancy, onEvent) {
   });
 }
 
-module.exports = { mount, SCENARIOS, PLAYBOOKS };
+/** Runs execute in this process, so anything still "running" at start-up was
+ *  cut off by a restart: close it out instead of leaving it stuck. */
+async function sweepInterrupted() {
+  return db.platformTx(async (c) => {
+    const a = await c.query(`UPDATE attack_run SET status='done', verdict='failed', finished_at=now(),
+      evidence = evidence || '{"error":"interrupted by a portal restart"}'::jsonb WHERE status='running'`);
+    const b = await c.query("UPDATE campaign_run SET status='done', finished_at=now() WHERE status='running'");
+    return { runs: a.rowCount, campaigns: b.rowCount };
+  });
+}
+
+module.exports = { mount, SCENARIOS, PLAYBOOKS, sweepInterrupted };

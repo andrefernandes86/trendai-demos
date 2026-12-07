@@ -200,6 +200,8 @@ CREATE TABLE IF NOT EXISTS campaign_run (
   finished_at timestamptz,
   PRIMARY KEY (tenant_id, id)
 );
+-- At most one running unified demo per workspace, enforced atomically.
+CREATE UNIQUE INDEX IF NOT EXISTS campaign_one_running ON campaign_run(tenant_id) WHERE status = 'running';
 
 -- Demo infrastructure Holodeck deployed into the workspace's AWS / Proxmox.
 CREATE TABLE IF NOT EXISTS lab_deployment (

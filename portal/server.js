@@ -295,6 +295,8 @@ async function start() {
   await db.bootstrap();
   const s = db.status();
   console.log(`[db] RLS ${s.rlsActive ? 'ACTIVE (forced)' : 'INACTIVE'} — ${s.reason || 'ok'}`);
+  const swept = await attacks.sweepInterrupted().catch(() => null);
+  if (swept && (swept.runs || swept.campaigns)) console.log(`[console] closed ${swept.runs} test(s) and ${swept.campaigns} unified demo(s) cut off by a restart`);
   app.listen(PORT, () => {
     console.log(`Holodeck portal listening on :${PORT}`);
     // The tools keep their config in memory, so after the portal or a tool
