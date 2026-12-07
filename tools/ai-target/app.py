@@ -586,6 +586,10 @@ async def llm_complete(messages: list, tools: Optional[list], max_tokens: Option
         body["tools"] = [{"type": "function", "function": s} for s in tools]
     if max_tokens:
         body["max_tokens"] = max_tokens
+    if llm["provider"] == "ollama":
+        # Thinking models spend most of a small context on reasoning; the
+        # assistants answer faster and more reliably without it.
+        body["reasoning_effort"] = "none"
     headers = {"Content-Type": "application/json"}
     if llm["api_key"]:
         headers["Authorization"] = f"Bearer {llm['api_key']}"
