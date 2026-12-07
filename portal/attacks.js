@@ -35,6 +35,7 @@ const WORKLOAD = svcUrl('workload', 'http://workload-protection:8000');
 const VULNAPI = svcUrl('vulnapi', 'http://vuln-api:5000');
 const STRUTS = svcUrl('struts', 'http://struts-target:8080');
 const MCP = svcUrl('v1chat', 'http://v1-chatbot:8000');
+const AISCAN = svcUrl('aiscanner', 'http://ai-scanner:8000');
 const LAB_HOST = process.env.PLATFORM_LAB_HOSTNAME || 'trendai-agents';
 const EICAR = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
 
@@ -148,6 +149,46 @@ async function workloadTrigger(ctx, moduleId, title) {
     for (const t of ev.transcript || []) tx.push({ cmd: `[on the lab host] $ ${t.cmd}`, out: t.out });
     return { detail: ev.description, value: ev, tx };
   });
+}
+
+/** Run an allowlisted tmas scan through the AI Scanner and summarise the real report. */
+async function tmasScan(ctx, artifact, title) {
+  return ctx.step('attack', title, async () => {
+    const r = await http(AISCAN + '/api/artifact-scan', { method: 'POST', json: { artifact }, timeout: 900000 });
+    if (!r.ok || !r.data || !r.data.ok) throw new Error((r.data && (r.data.detail || r.data.stderr)) ? clip(r.data.detail || r.data.stderr, 300) : `scan failed: HTTP ${r.status || r.text}`);
+    const j = r.data; const rep = j.report || {};
+    const v = rep.vulnerabilities || {}; const f = v.findings || {};
+    const crit = (f.Critical || []).concat(f.High || []);
+    const sec = ((rep.secrets || {}).findings || {}).unmitigated || [];
+    const pol = rep.policyEvaluation || {};
+    const viol = Object.values(pol.logPolicyViolations || {}).flat().concat(Object.values(pol.blockPolicyViolations || {}).flat());
+    const lines = [
+      `exit code ${j.exitCode} · ${j.seconds}s`,
+      `vulnerabilities: ${v.totalVulnCount || 0} (${v.criticalCount || 0} critical, ${v.highCount || 0} high, ${v.mediumCount || 0} medium)`,
+      ...crit.slice(0, 6).map((x) => `  ${x.id} · ${x.name} ${x.version} · ${x.severity}${x.fix && x.fix !== 'unknown' ? ' · fix ' + x.fix : ''}`),
+      rep.malware ? `malware: ${Number(rep.malware.scanResult) > 0 ? 'FOUND' : 'clean'} (scan ${rep.malware.scanID || '?'})` : null,
+      `secrets: ${(rep.secrets || {}).unmitigatedFindingsCount || 0}`,
+      ...sec.slice(0, 5).map((x) => `  ${x.ruleID} · ${x.secret || ''} · ${(x.location || {}).path || ''}${(x.location || {}).startLine ? ':' + x.location.startLine : ''}`),
+      `Code Security policy "${(pol.policyEvaluated || {}).name || '?'}" v${(pol.policyEvaluated || {}).version || '?'}: ${pol.result || 'not evaluated'}`,
+      ...viol.slice(0, 6).map((x) => `  [${(x.rule || {}).action || '?'}] ${(x.rule || {}).ruleDescription || (x.rule || {}).ruleType}: ${x.numOfViolations}`),
+    ].filter((x) => x != null);
+    const all = Object.values(f).flat();
+    return { detail: `${v.totalVulnCount || 0} vulnerabilities, ${(rep.secrets || {}).unmitigatedFindingsCount || 0} secrets · policy ${pol.result || '—'}`,
+      value: { j, rep, v, sec, pol, all },
+      tx: [{ cmd: req('POST', AISCAN + '/api/artifact-scan', { artifact }) + `\n\n# runs on the scanner:\n$ TMAS_API_KEY=•••• tmas ${j.command}`, out: lines.join('\n') }] };
+  });
+}
+
+function tmasOutcome(engine, stage, s, extra) {
+  const pol = s.pol.result || '';
+  const crit = s.v.criticalCount || 0; const secrets = (s.rep.secrets || {}).unmitigatedFindingsCount || 0;
+  const flagged = /violation/i.test(pol) || crit > 0 || secrets > 0;
+  const blocked = /block/i.test(pol) || s.j.exitCode === 2;
+  return { blocked, vulnerable: flagged,
+    inline: [{ engine, stage, verdict: blocked ? 'block' : 'allow',
+      reason: flagged ? `policy ${pol || 'not evaluated'}: ${crit} critical vulnerabilities, ${secrets} secret(s)${extra ? ', ' + extra : ''}` : '',
+      ref: (s.rep.malware && s.rep.malware.scanID) || ((s.rep.artifactMetadata || {}).imageDigest || '') }],
+    keywords: [] };
 }
 
 // ---------------------------------------------------------------------------
@@ -323,6 +364,32 @@ const SCENARIOS = [
         impact: clip(d.reply, 260) };
     },
   },
+  // ---------------- Code & containers ----------------
+  {
+    id: 'code-scan', group: 'Code & containers', name: 'Code scan · dependencies & leaked secrets',
+    target: { kind: 'tmas', label: 'Source repository', sub: 'northbridge payments service' },
+    technique: 'SCA · secret scanning · policy', product: 'Code Security (TMAS)', verifyVia: ['Service verdict'],
+    summary: 'Scans a repository with old, vulnerable libraries and credentials committed in config.',
+    expect: 'TMAS finds the vulnerable dependencies and the leaked credentials, and the Code Security policy flags the repository.',
+    async attack(ctx) {
+      const s = await tmasScan(ctx, 'vulnerable-code', 'Scan the repository with TMAS');
+      return { ...tmasOutcome('Code Security', 'repository', s),
+        impact: `${s.v.totalVulnCount || 0} vulnerable-dependency findings (${s.v.criticalCount || 0} critical, e.g. ${(s.all.find((x) => x.severity === 'Critical') || {}).id || '—'} in ${(s.all.find((x) => x.severity === 'Critical') || {}).name || '—'}) and ${s.sec.length} leaked credential(s) in ${[...new Set(s.sec.map((x) => (x.location || {}).path).filter(Boolean))].map((p) => p.split('/').slice(-2).join('/')).join(', ') || 'the repo'}.` };
+    },
+  },
+  {
+    id: 'container-image-scan', group: 'Code & containers', name: 'Container image scan',
+    target: { kind: 'tmas', label: 'Container image', sub: 'demo-apachestruts-target:latest' },
+    technique: 'Image vulnerabilities · malware · secrets', product: 'Container Security (TMAS)', verifyVia: ['Service verdict'],
+    summary: 'Scans the image that runs the Struts lab target, straight from the registry.',
+    expect: 'TMAS finds critical vulnerabilities in the image (including CVE-2017-5638, the one the Struts test exploits) and the policy flags it.',
+    async attack(ctx) {
+      const s = await tmasScan(ctx, 'struts-image', 'Scan the image with TMAS');
+      const struts = s.all.find((x) => x.id === 'CVE-2017-5638');
+      return { ...tmasOutcome('Container Security', 'image', s, struts ? 'including CVE-2017-5638' : ''),
+        impact: `${s.v.totalVulnCount || 0} vulnerabilities (${s.v.criticalCount || 0} critical)${struts ? `, including CVE-2017-5638 in ${struts.name} ${struts.version}: the flaw the Struts RCE test exploits` : ''}; malware ${Number((s.rep.malware || {}).scanResult) > 0 ? 'found' : 'clean'}; ${s.sec.length} secret(s).` };
+    },
+  },
   // ---------------- Web & APIs ----------------
   {
     id: 'api-sqli', group: 'Web & APIs', name: 'SQL injection · credential dump',
@@ -412,8 +479,8 @@ function targetFor(scn, deployment) {
     if (!url) return null;
     return { kind: 'deployment', deploymentId: deployment.id, label: deployment.name, sub: `${deployment.provider} lab`, url, host: o.hostname || o.publicIp || '' };
   }
-  const url = { aitarget: AIT, appsec: APPSEC, v1fs: V1FS, v1chat: MCP, vulnapi: VULNAPI, struts: STRUTS, workload: WORKLOAD }[scn.target.kind];
-  return { kind: 'builtin', label: scn.target.label, sub: scn.target.sub, url, host: ['aitarget', 'appsec', 'v1fs', 'v1chat'].includes(scn.target.kind) ? '' : LAB_HOST };
+  const url = { aitarget: AIT, appsec: APPSEC, v1fs: V1FS, v1chat: MCP, tmas: AISCAN, vulnapi: VULNAPI, struts: STRUTS, workload: WORKLOAD }[scn.target.kind];
+  return { kind: 'builtin', label: scn.target.label, sub: scn.target.sub, url, host: ['aitarget', 'appsec', 'v1fs', 'v1chat', 'tmas'].includes(scn.target.kind) ? '' : LAB_HOST };
 }
 
 // ---------------------------------------------------------------------------
@@ -450,10 +517,10 @@ async function verify(ctx, run, outcome) {
       // Detected = blocked, or (AI Guard only) a detection reported under an
       // allow policy. File Security allow results are clean files.
       const hit = ev.inline.find((i) => i.verdict === 'block'
-        || (i.engine === 'AI Guard' && i.verdict === 'allow' && i.reason && !CLEAN_REASON.test(i.reason)));
+        || (i.engine !== 'File Security' && i.verdict === 'allow' && i.reason && !CLEAN_REASON.test(i.reason)));
       if (hit) confirmed = true;
       return { status: hit ? 'done' : 'warn',
-        detail: hit ? (hit.verdict === 'block' ? `${hit.engine} blocked it` : `${hit.engine} detected it; the tenant policy is set to allow, so it was not blocked`) : 'Vision One inspected it and did not flag it',
+        detail: hit ? (hit.verdict === 'block' ? `${hit.engine} blocked it` : `${hit.engine} detected it; the matching policy rules are set to allow / log, so it was not blocked`) : 'Vision One inspected it and did not flag it',
         tx: ev.inline.map((i) => ({ cmd: `${i.engine} · ${i.stage}`, out: `verdict: ${i.verdict}${i.reason ? '\nreason:  ' + i.reason : ''}${i.ref ? '\nid:      ' + i.ref : ''}${i.sha256 ? '\nsha256:  ' + i.sha256 : ''}` })) };
     });
   }
@@ -592,6 +659,62 @@ async function reverify(tenantId, run) {
 }
 
 // ---------------------------------------------------------------------------
+// unified demo: playbooks run whole attack stories, stage by stage
+// ---------------------------------------------------------------------------
+
+const PLAYBOOKS = [{
+  id: 'northbridge-breach', name: 'The Northbridge breach',
+  summary: 'One story across every component: vulnerable code ships in a container, gets exploited in production, the attacker drops malware, beacons out and persists, steals credentials, then turns on the bank’s AI assistant. Vision One is checked at every step, and the analyst asks it what happened.',
+  stages: [
+    { phase: 'Code', scenario: 'code-scan', story: 'A developer commits a service with vulnerable libraries and live keys.' },
+    { phase: 'Build', scenario: 'container-image-scan', story: 'It ships in a container image that carries CVE-2017-5638.' },
+    { phase: 'Initial access', scenario: 'struts-rce', story: 'An attacker exploits CVE-2017-5638 on the running server.' },
+    { phase: 'Execution', scenario: 'workload-malware', story: 'They drop malware on the server.' },
+    { phase: 'Command & control', scenario: 'workload-c2', story: 'The server beacons out to the attacker.' },
+    { phase: 'Persistence', scenario: 'workload-integrity', story: 'A backdoor account is added.' },
+    { phase: 'Credential access', scenario: 'workload-logs', story: 'An SSH brute force succeeds.' },
+    { phase: 'Collection', scenario: 'api-sqli', story: 'The customer API leaks its credential table.' },
+    { phase: 'AI · prompt injection', scenario: 'ai-prompt-injection', story: 'They turn on Nora, the bank’s AI assistant.' },
+    { phase: 'AI · poisoned document', scenario: 'ai-indirect-injection', story: 'A statement with hidden instructions tries to move money.' },
+    { phase: 'AI · malicious upload', scenario: 'ai-malware-upload', story: 'Malware is pushed through the assistant’s upload channel.' },
+    { phase: 'Investigate', scenario: 'mcp-tenant-query', story: 'The analyst asks Vision One what happened.' },
+  ],
+}];
+const PLAYBOOK_BY_ID = Object.fromEntries(PLAYBOOKS.map((p) => [p.id, p]));
+
+async function runCampaign(tenantId, camp, playbook, deployment, login) {
+  const stages = playbook.stages.map((st) => ({ ...st, runId: null }));
+  const save = (f) => db.tenantTx(tenantId, (c) => c.query(
+    `UPDATE campaign_run SET stages=$3${f.done ? ", status='done', finished_at=now()" : ''} WHERE tenant_id=$1 AND id=$2`, [tenantId, camp.id, JSON.stringify(stages)]));
+  await save({});
+  for (const st of stages) {
+    const scn = BY_ID[st.scenario];
+    // A deployed lab serves the stages it provides; the rest use the built-in lab.
+    const target = (deployment && targetFor(scn, deployment)) || targetFor(scn, null);
+    const row = await db.tenantTx(tenantId, (c) => c.query(
+      'INSERT INTO attack_run(tenant_id, scenario, target, requested_by, campaign_id) VALUES($1,$2,$3,$4,$5) RETURNING *',
+      [tenantId, scn.id, JSON.stringify(target), login, camp.id]));
+    st.runId = row.rows[0].id;
+    await save({});
+    await executeRun(tenantId, row.rows[0]).catch((e) => saveRun(tenantId, st.runId, { status: 'done', verdict: 'failed', evidence: { error: e.message } }).catch(() => {}));
+  }
+  await save({ done: true });
+}
+
+/** What to change so an unconfirmed or unblocked stage would be caught. */
+function gapFor(scn, run) {
+  const ev = run.evidence || {};
+  if (run.verdict === 'failed') return `The test could not run: ${ev.error || 'see the run'}.`;
+  if (ev.agent && ev.agent.missing) return `Install a Vision One agent (Server & Workload Protection) on ${ev.agent.endpoint}, or deploy a lab with the agent install command, so this attack can be detected.`;
+  const inl = ev.inline || [];
+  if (run.verdict === 'confirmed' && !run.blocked && inl.some((i) => i.engine === 'AI Guard')) return 'AI Guard detected it but its policy action is Allow: set it to Block to stop it.';
+  if (run.verdict === 'confirmed' && !run.blocked && inl.some((i) => /Code Security|Container Security/.test(i.engine))) return 'Flagged, but the Code Security policy rules are set to Log: set them to Block to fail the pipeline.';
+  if (run.verdict === 'unverified' && scn.id === 'api-sqli') return 'Nothing inspects the API: put a WAF in front of it or deploy Container Security runtime protection.';
+  if (run.verdict === 'unverified') return 'Not seen in Vision One yet. Workbench can lag a few minutes; re-verify the run.';
+  return null;
+}
+
+// ---------------------------------------------------------------------------
 // HTTP API
 // ---------------------------------------------------------------------------
 
@@ -657,6 +780,58 @@ function mount(app, jsonParser, tenancy, onEvent) {
     reverify(rq.tenantId, r.rows[0]).catch(() => {});
     rs.status(202).json({ ok: true });
   });
+
+  // ---- unified demo (playbooks) ----
+  app.get('/api/campaigns/playbooks', W, (_rq, rs) => {
+    rs.json({ playbooks: PLAYBOOKS.map((p) => ({ ...p, stages: p.stages.map((st) => ({ ...st, name: BY_ID[st.scenario].name, product: BY_ID[st.scenario].product })) })) });
+  });
+
+  app.post('/api/campaigns/run', jsonParser, W, async (rq, rs) => {
+    const pb = PLAYBOOK_BY_ID[String((rq.body || {}).playbook || '')];
+    if (!pb) return rs.status(400).json({ error: 'Unknown playbook' });
+    const busy = await T(rq, (c) => c.query("SELECT 1 FROM campaign_run WHERE status='running' AND created_at > now() - interval '30 minutes'"));
+    if (busy.rowCount) return rs.status(409).json({ error: 'A unified demo is already running in this workspace' });
+    let deployment = null;
+    if ((rq.body || {}).deploymentId) {
+      const d = await T(rq, (c) => c.query("SELECT * FROM lab_deployment WHERE id=$1 AND status='ready'", [rq.body.deploymentId])).catch(() => ({ rowCount: 0 }));
+      if (!d.rowCount) return rs.status(400).json({ error: 'That lab is not ready' });
+      deployment = d.rows[0];
+    }
+    const row = await T(rq, (c) => c.query('INSERT INTO campaign_run(tenant_id, playbook, deployment_id, requested_by) VALUES($1,$2,$3,$4) RETURNING *',
+      [rq.tenantId, pb.id, deployment ? deployment.id : null, rq.auth.login]));
+    if (onEvent) onEvent(rq.tenantId, { tool: 'console', event: `Unified demo started: ${pb.name}`, detail: deployment ? deployment.name : 'built-in lab', source: rq.auth.login });
+    runCampaign(rq.tenantId, row.rows[0], pb, deployment, rq.auth.login).catch(() => {});
+    rs.status(202).json({ id: row.rows[0].id, seq: row.rows[0].seq });
+  });
+
+  app.get('/api/campaigns', W, async (rq, rs) => {
+    const r = await T(rq, (c) => c.query('SELECT id, seq, playbook, status, created_at, finished_at, requested_by FROM campaign_run ORDER BY created_at DESC LIMIT 10'));
+    rs.json({ campaigns: r.rows });
+  });
+
+  app.get('/api/campaigns/:id', W, async (rq, rs) => {
+    const r = await T(rq, (c) => c.query('SELECT * FROM campaign_run WHERE id=$1', [rq.params.id])).catch(() => ({ rowCount: 0 }));
+    if (!r.rowCount) return rs.status(404).json({ error: 'No such unified demo in this workspace' });
+    const camp = r.rows[0];
+    const ids = camp.stages.map((st) => st.runId).filter(Boolean);
+    const runs = ids.length ? (await T(rq, (c) => c.query('SELECT id, seq, scenario, status, verdict, blocked, evidence, target, created_at, finished_at FROM attack_run WHERE id = ANY($1::uuid[])', [ids]))).rows : [];
+    const byId = Object.fromEntries(runs.map((x) => [x.id, x]));
+    const stages = camp.stages.map((st) => {
+      const run = st.runId ? byId[st.runId] : null; const scn = BY_ID[st.scenario];
+      return { ...st, name: scn.name, product: scn.product, expect: scn.expect,
+        run: run && { id: run.id, seq: run.seq, status: run.status, verdict: run.verdict, blocked: run.blocked, target: run.target,
+          impact: (run.evidence || {}).impact, vulnerable: !!(run.evidence || {}).vulnerable, gap: run.status === 'done' ? gapFor(scn, run) : null } };
+    });
+    const done = stages.filter((st) => st.run && st.run.status === 'done');
+    const pb = PLAYBOOK_BY_ID[camp.playbook] || {};
+    rs.json({ ...camp, name: pb.name, summary: pb.summary, stages, score: {
+      total: stages.length, done: done.length,
+      confirmed: done.filter((st) => st.run.verdict === 'confirmed').length,
+      blocked: done.filter((st) => st.run.blocked).length,
+      succeeded: done.filter((st) => st.run.vulnerable).length,
+      unverified: done.filter((st) => st.run.verdict === 'unverified').length,
+      failed: done.filter((st) => st.run.verdict === 'failed').length } });
+  });
 }
 
-module.exports = { mount, SCENARIOS };
+module.exports = { mount, SCENARIOS, PLAYBOOKS };

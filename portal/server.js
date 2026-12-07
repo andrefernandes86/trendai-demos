@@ -176,6 +176,7 @@ function shellPage(name) {
 // Holodeck console (home) and its views.
 app.get(['/', '/index.html', '/console'], shellPage('console.html'));
 app.get('/console/run/:id', shellPage('attack.html'));
+app.get('/console/campaign/:id', shellPage('campaign.html'));
 app.get(['/console/coverage'], shellPage('coverage.html'));
 app.get(['/console/infrastructure'], shellPage('infra.html'));
 // Guided customer demo (light, story-led) keeps its own entry point.

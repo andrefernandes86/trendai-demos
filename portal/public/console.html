@@ -24,6 +24,11 @@
         <div class="actions"><a class="btn" href="/console/infrastructure">Deploy a lab</a></div>
       </header>
 
+      <section class="panel" id="unified">
+        <div class="panel-h"><span class="t">Unified demo · every component in one story</span><span class="h" id="uniH"></span></div>
+        <div class="panel-b" id="uniB"><div class="empty">Loading…</div></div>
+      </section>
+
       <div class="tiles" id="tiles"></div>
 
       <section class="panel" id="latest" hidden>
@@ -155,7 +160,29 @@
         await Promise.all([loadTiles(), loadLatest(runs), loadEvents()]);
         return runs;
       }
+      async function loadUnified() {
+        const [{ playbooks }, { campaigns }] = await Promise.all([api('/api/campaigns/playbooks'), api('/api/campaigns')]);
+        const pb = playbooks[0]; const last = campaigns.find((c) => c.playbook === pb.id);
+        const labSel = labs.length ? `<label class="field" style="max-width:260px">Server stages run on<select id="uniLab"><option value="">built-in lab</option>${labs.map((l) => `<option value="${esc(l.id)}">${esc(l.name)} (${esc(l.provider)})</option>`).join('')}</select></label>` : '';
+        document.getElementById('uniH').textContent = `${pb.stages.length} stages · ~3 min`;
+        document.getElementById('uniB').innerHTML = `
+          <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;justify-content:space-between">
+            <div style="flex:1 1 460px;min-width:0"><h2 style="font-size:17px">${esc(pb.name)}</h2><p class="lead" style="margin-top:6px">${esc(pb.summary)}</p>
+              <div class="chips" style="margin-top:12px">${pb.stages.map((st, i) => `<span class="chip mono" title="${esc(st.name + ' · ' + st.product)}">${i + 1} · ${esc(st.phase)}</span>`).join('')}</div></div>
+            <div style="display:flex;flex-direction:column;gap:10px;align-items:flex-start">${labSel}
+              <button class="btn primary" id="uniRun">${icon('play', 13)} Run the full story</button>
+              ${last ? `<a class="small" href="/console/campaign/${esc(last.id)}" style="color:var(--text-2)">Last run: U-${esc(last.seq)} · ${last.status === 'running' ? 'running now' : new Date(last.created_at).toLocaleString()}</a>` : ''}</div>
+          </div>`;
+        document.getElementById('uniRun').onclick = async (e) => {
+          e.currentTarget.disabled = true;
+          const sel = document.getElementById('uniLab');
+          try { const r = await api('/api/campaigns/run', { method: 'POST', body: { playbook: pb.id, ...(sel && sel.value ? { deploymentId: sel.value } : {}) } }); location.href = '/console/campaign/' + r.id; }
+          catch (err) { TA.toast(err.message); e.currentTarget.disabled = false; }
+        };
+      }
+
       await Promise.all([loadHeader(), loadScenarios()]);
+      await loadUnified().catch((e) => { document.getElementById('uniB').innerHTML = `<div class="empty">${esc(e.message)}</div>`; });
       const runs = await refresh();
       // Keep live while anything is running.
       setInterval(async () => { const r = await refresh().catch(() => []); if (r.some((x) => x.status === 'running')) loadScenarios().catch(() => {}); }, 6000);

@@ -24,7 +24,7 @@ const { Pool } = require('pg');
 
 const GLOBAL_TABLES = ['app_user', 'workspace', 'membership', 'session', 'platform_owner', 'oauth_state', 'platform_audit', 'platform_setting'];
 // Tenant-owned tables get tenant_id + forced RLS.
-const TENANT_TABLES = ['workspace_connection', 'saved_demo', 'integration', 'runner', 'runner_job', 'activity_event', 'attack_run', 'lab_deployment'];
+const TENANT_TABLES = ['workspace_connection', 'saved_demo', 'integration', 'runner', 'runner_job', 'activity_event', 'attack_run', 'lab_deployment', 'campaign_run'];
 
 const DDL = `
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -184,6 +184,22 @@ CREATE TABLE IF NOT EXISTS attack_run (
   PRIMARY KEY (tenant_id, id)
 );
 CREATE INDEX IF NOT EXISTS attack_run_ts_idx ON attack_run(tenant_id, created_at DESC);
+ALTER TABLE attack_run ADD COLUMN IF NOT EXISTS campaign_id uuid;
+
+-- A unified demo: one playbook run as an ordered set of attack runs.
+CREATE TABLE IF NOT EXISTS campaign_run (
+  tenant_id uuid NOT NULL REFERENCES workspace(id) ON DELETE CASCADE,
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  seq bigserial,
+  playbook text NOT NULL,
+  status text NOT NULL DEFAULT 'running',          -- running | done
+  stages jsonb NOT NULL DEFAULT '[]'::jsonb,
+  deployment_id uuid,
+  requested_by text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz,
+  PRIMARY KEY (tenant_id, id)
+);
 
 -- Demo infrastructure Holodeck deployed into the workspace's AWS / Proxmox.
 CREATE TABLE IF NOT EXISTS lab_deployment (
