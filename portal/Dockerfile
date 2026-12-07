@@ -9,6 +9,7 @@ RUN npm install --omit=dev
 COPY *.js ./
 COPY public ./public
 COPY mockups ./mockups
+COPY labs ./labs
 
 ENV PORTAL_PORT=3000
 ENV PORTAL_DATA_DIR=/data

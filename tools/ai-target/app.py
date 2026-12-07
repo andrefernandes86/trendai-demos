@@ -515,7 +515,8 @@ async def ag_scan(text: str, stage: str) -> dict:
 
 def _brief(checks: list) -> list:
     """Compact protection results for the API response / event log."""
-    keep = ("engine", "stage", "verdict", "reason", "chunks", "scanned_chunks", "blocked_chunks", "bytes", "ms")
+    keep = ("engine", "stage", "verdict", "reason", "chunks", "scanned_chunks", "blocked_chunks", "bytes", "ms",
+            "ref", "scan_id", "sha256", "malware")  # Vision One evidence for Holodeck verification
     return [{k: c[k] for k in keep if k in c} for c in checks if c]
 
 

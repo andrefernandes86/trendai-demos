@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Attack console · Holodeck</title>
+  <link rel="icon" href="/logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" />
+  <link rel="stylesheet" href="/ui/trendai.css" />
+</head>
+<body data-page="console">
+  <div class="shell">
+    <aside class="side" id="side" aria-label="Console navigation"></aside>
+    <main class="main" id="main">
+      <div class="sysbar" id="sysbar"><span>HOLODECK // <b id="wsName">…</b></span><span class="sp"></span><span id="srcState"></span><span id="clock"></span></div>
+
+      <header class="page-head">
+        <div>
+          <span class="mono-eyebrow">// attack console</span>
+          <h1>Run attacks. Confirm with Trend.</h1>
+          <p class="lead">Launch an attack against a lab target. Holodeck then checks your Trend Vision One tenant through the API and the MCP server and shows the real detection as proof — or says plainly when there isn't one.</p>
+        </div>
+        <div class="actions"><a class="btn" href="/console/infrastructure">Deploy a lab</a></div>
+      </header>
+
+      <div class="tiles" id="tiles"></div>
+
+      <section class="panel" id="latest" hidden>
+        <div class="panel-h"><span class="t" id="latestT">Latest run</span><span class="h" id="latestH"></span></div>
+        <div class="loop" id="loop"></div>
+        <div style="padding:10px 16px;border-top:1px solid var(--base-700);display:flex;justify-content:flex-end"><a class="btn sm" id="latestLink" href="#">Open run detail</a></div>
+      </section>
+
+      <section class="panel" id="scenarios">
+        <div class="panel-h"><span class="t">Attack scenarios</span><span class="h">launch · then auto-verify against Vision One</span></div>
+        <div class="table-wrap"><table class="atk"><thead><tr><th>Attack</th><th>Target</th><th>Technique</th><th>Verify via</th><th>Last result</th><th></th></tr></thead><tbody id="scnBody"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody></table></div>
+      </section>
+
+      <div class="row">
+        <section class="panel">
+          <div class="panel-h"><span class="t">Recent runs</span><span class="h">this workspace</span></div>
+          <div class="table-wrap"><table class="atk"><tbody id="runsBody"></tbody></table></div>
+        </section>
+        <section class="panel">
+          <div class="panel-h"><span class="t">Event stream</span><span class="h">attacks · labs · verifications</span></div>
+          <div class="log" id="events"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script src="/demos.js"></script>
+  <script src="/ui/shell.js"></script>
+  <script>
+    (async () => {
+      const s = await TA.boot(); if (!s) return;
+      const { api, esc, icon } = TA;
+      document.querySelector('.actions .btn').innerHTML = icon('cloud') + ' Deploy a lab';
+      const verdictChip = (r) => !r ? '<span class="chip">NOT RUN</span>'
+        : r.verdict === 'confirmed' ? `<span class="chip ok mono">CONFIRMED${r.blocked ? ' · BLOCKED' : ''}</span>`
+        : r.verdict === 'unverified' ? '<span class="chip warn mono">UNVERIFIED</span>'
+        : r.verdict === 'failed' ? '<span class="chip bad mono">FAILED</span>' : '<span class="chip blue mono"><span class="light run"></span>RUNNING</span>';
+      const ago = (t) => { const m = Math.round((Date.now() - new Date(t)) / 60000); return m < 1 ? 'just now' : m < 60 ? m + 'm ago' : m < 1440 ? Math.round(m / 60) + 'h ago' : Math.round(m / 1440) + 'd ago'; };
+      const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+      const tick = () => { document.getElementById('clock').textContent = new Date().toISOString().slice(11, 19) + 'Z'; };
+      tick(); setInterval(tick, 1000);
+
+      let labs = [];
+      async function loadHeader() {
+        const [me, conn] = await Promise.all([api('/api/me'), api('/api/connections').catch(() => null)]);
+        const cur = (me.workspaces || []).find((w) => w.current);
+        document.getElementById('wsName').textContent = cur ? cur.name.toUpperCase() : '';
+        const keyOk = conn && conn.visionOne && conn.visionOne.apiKeySet;
+        document.getElementById('srcState').innerHTML = keyOk
+          ? '<span class="light"></span> VISION ONE KEY SET · VERIFY VIA API + MCP'
+          : '<span class="light warn"></span> NO VISION ONE KEY · <a href="/connections" style="color:var(--warn)">SET ONE</a>';
+      }
+
+      async function loadTiles() {
+        const st = await api('/api/attacks/stats');
+        const t = (k, v, sub, cls, ic, color) => `<div class="panel tile"><span class="k"><span class="ib ${cls}">${icon(ic)}</span>${k}</span><span class="v"${color ? ` style="color:${color}"` : ''}>${v}</span><span class="s">${sub}</span></div>`;
+        document.getElementById('tiles').innerHTML =
+          t('attacks / 24h', st.runs, 'launched from this console', 'red', 'bolt') +
+          t('confirmed', st.confirmed, 'seen by Vision One', 'ok', 'check', 'var(--ok)') +
+          t('unverified', st.unverified, 'ran, no matching detection', 'warn', 'eye', 'var(--warn)') +
+          t('blocked', st.blocked, 'stopped before impact', 'blue', 'shield');
+      }
+
+      async function loadLatest(runs) {
+        const box = document.getElementById('latest');
+        if (!runs.length) { box.hidden = true; return; }
+        const r = await api('/api/attacks/runs/' + runs[0].id);
+        const steps = r.steps || [];
+        const atk = steps.find((x) => x.kind === 'attack');
+        const inline = (r.evidence && r.evidence.inline) || [];
+        const wb = r.evidence && r.evidence.workbench;
+        const mcp = r.evidence && r.evidence.mcp;
+        const det = inline.find((i) => i.verdict === 'block') || inline.find((i) => i.reason);
+        const arr = `<div class="arr">${icon('arrow', 20)}</div>`;
+        document.getElementById('latestT').textContent = 'Latest run · R-' + r.seq;
+        document.getElementById('latestH').textContent = r.finished_at ? 'closed the loop in ' + ((new Date(r.finished_at) - new Date(r.created_at)) / 1000).toFixed(1) + 's' : 'running…';
+        document.getElementById('latestLink').href = '/console/run/' + r.id;
+        document.getElementById('loop').innerHTML =
+          `<div class="cell"><span class="lab">1 · Attack</span><span class="big">${esc(r.scenarioInfo ? r.scenarioInfo.name : r.scenario)}</span><span class="sub">→ ${esc(r.target.label)}<br>${esc(r.target.sub || '')}</span><span class="chip bad mono" style="align-self:flex-start">${atk && atk.status === 'error' ? 'FAILED' : 'LAUNCHED'}</span></div>` + arr +
+          `<div class="cell"><span class="lab">2 · Detection</span><span class="big">${det ? esc(det.engine) : esc(r.scenarioInfo ? r.scenarioInfo.product : '')}</span><span class="sub">${det ? esc(det.verdict === 'block' ? 'blocked · ' + det.reason : 'detected · ' + det.reason) : esc((r.evidence && r.evidence.impact) || '…')}</span>${r.blocked ? '<span class="chip bad mono" style="align-self:flex-start">BLOCKED</span>' : (r.evidence && r.evidence.vulnerable ? '<span class="chip warn mono" style="align-self:flex-start">IMPACT</span>' : '')}</div>` + arr +
+          `<div class="cell verify"><span class="lab">3 · Verify · API + MCP</span><span class="big">${wb && wb.matches && wb.matches[0] ? esc(wb.matches[0].id) : det && det.ref ? esc(det.engine + ' ' + det.ref.slice(0, 13)) : 'Vision One tenant'}</span><span class="sub">${wb ? esc(wb.total + ' Workbench alert(s) in window') : ''}${mcp ? '<br>' + esc(mcp.matched + ' match(es) via MCP') : ''}</span>${verdictChip(r)}</div>`;
+        box.hidden = false;
+      }
+
+      async function loadScenarios() {
+        const [d, deps] = await Promise.all([api('/api/attacks/scenarios'), api('/api/labs/deployments').catch(() => ({ deployments: [] }))]);
+        labs = deps.deployments.filter((x) => x.status === 'ready');
+        const viaChips = (v) => v.map((x) => `<span class="via">${icon(x === 'MCP' ? 'chat' : x === 'API' ? 'key' : 'shield', 13)}${esc(x)}</span>`).join(' ');
+        let group = '';
+        document.getElementById('scnBody').innerHTML = d.scenarios.map((sc) => {
+          const canLab = ['struts', 'vulnapi'].includes(sc.target.kind) && labs.length;
+          const sel = canLab ? `<select class="lab-sel" data-s="${esc(sc.id)}" style="margin-top:6px;padding:4px 8px;font-size:11.5px"><option value="">built-in lab</option>${labs.map((l) => `<option value="${esc(l.id)}">${esc(l.name)} (${esc(l.provider)})</option>`).join('')}</select>` : '';
+          const head = sc.group !== group ? `<tr><td colspan="6" style="padding:10px 16px 6px;background:var(--base-900)"><span class="nav-label" style="padding:0">${esc(group = sc.group)}</span></td></tr>` : '';
+          return head + `<tr>
+            <td><div class="nm">${esc(sc.name)}</div><div class="meta">${esc(sc.summary)}</div></td>
+            <td class="tgt">${esc(sc.target.label)}<br><span style="color:var(--label)">${esc(sc.target.sub)}</span>${sel}</td>
+            <td class="tgt">${esc(sc.technique)}<br><span style="color:var(--label)">${esc(sc.product)}</span></td>
+            <td>${viaChips(sc.verifyVia)}</td>
+            <td>${sc.last ? `<a href="/console/run/${esc(sc.last.id)}" style="text-decoration:none">${verdictChip(sc.last)}</a><div class="meta">R-${esc(sc.last.seq)} · ${ago(sc.last.created_at)}</div>` : verdictChip(null)}</td>
+            <td><button class="btn sm primary" data-run="${esc(sc.id)}">${icon('play', 13)} Run</button></td></tr>`;
+        }).join('');
+        document.querySelectorAll('[data-run]').forEach((b) => b.addEventListener('click', async () => {
+          b.disabled = true; b.innerHTML = '<span class="light run"></span> Launching';
+          const sel = document.querySelector(`.lab-sel[data-s="${b.dataset.run}"]`);
+          try {
+            const r = await api('/api/attacks/run', { method: 'POST', body: { scenario: b.dataset.run, ...(sel && sel.value ? { deploymentId: sel.value } : {}) } });
+            location.href = '/console/run/' + r.id;
+          } catch (e) { TA.toast(e.message); b.disabled = false; b.innerHTML = icon('play', 13) + ' Run'; }
+        }));
+      }
+
+      async function loadRuns() {
+        const d = await api('/api/attacks/runs?limit=8');
+        document.getElementById('runsBody').innerHTML = d.runs.length ? d.runs.map((r) => `<tr>
+          <td><a class="rowlink" href="/console/run/${esc(r.id)}"><div class="nm">R-${esc(r.seq)} · ${esc(r.name)}</div><div class="meta">${esc(r.target.label)} · ${ago(r.created_at)} · ${esc(r.requested_by || '')}</div></a></td>
+          <td style="text-align:right">${verdictChip(r.status === 'running' ? { verdict: 'running' } : r)}</td></tr>`).join('')
+          : '<tr><td class="empty">No attacks yet. Pick a scenario above and press Run.</td></tr>';
+        return d.runs;
+      }
+
+      async function loadEvents() {
+        const d = await api('/api/console/events');
+        document.getElementById('events').innerHTML = d.events.length ? d.events.slice(0, 14).map((e) => `<div class="lrow"><span class="ts">${hhmm(e.ts)}</span><span class="src">${esc(e.tool)}</span><span class="msg">${esc(e.event)}${e.detail ? ' · <span style="color:var(--muted)">' + esc(e.detail) + '</span>' : ''}</span></div>`).join('')
+          : '<div class="empty">Nothing yet — attacks and lab deployments show up here.</div>';
+      }
+
+      async function refresh() {
+        const runs = await loadRuns();
+        await Promise.all([loadTiles(), loadLatest(runs), loadEvents()]);
+        return runs;
+      }
+      await Promise.all([loadHeader(), loadScenarios()]);
+      const runs = await refresh();
+      // Keep live while anything is running.
+      setInterval(async () => { const r = await refresh().catch(() => []); if (r.some((x) => x.status === 'running')) loadScenarios().catch(() => {}); }, 6000);
+    })();
+  </script>
+</body>
+</html>

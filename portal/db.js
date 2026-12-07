@@ -24,7 +24,7 @@ const { Pool } = require('pg');
 
 const GLOBAL_TABLES = ['app_user', 'workspace', 'membership', 'session', 'platform_owner', 'oauth_state', 'platform_audit', 'platform_setting'];
 // Tenant-owned tables get tenant_id + forced RLS.
-const TENANT_TABLES = ['workspace_connection', 'saved_demo', 'integration', 'runner', 'runner_job', 'activity_event'];
+const TENANT_TABLES = ['workspace_connection', 'saved_demo', 'integration', 'runner', 'runner_job', 'activity_event', 'attack_run', 'lab_deployment'];
 
 const DDL = `
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -165,6 +165,43 @@ CREATE TABLE IF NOT EXISTS activity_event (
   PRIMARY KEY (tenant_id, id)
 );
 CREATE INDEX IF NOT EXISTS activity_ts_idx ON activity_event(tenant_id, ts DESC);
+
+-- An attack launched from the console, and how Vision One confirmed it.
+CREATE TABLE IF NOT EXISTS attack_run (
+  tenant_id uuid NOT NULL REFERENCES workspace(id) ON DELETE CASCADE,
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  seq bigserial,
+  scenario text NOT NULL,
+  target jsonb NOT NULL DEFAULT '{}'::jsonb,
+  status text NOT NULL DEFAULT 'running',         -- running | done | error
+  verdict text,                                    -- confirmed | unverified | failed
+  blocked boolean NOT NULL DEFAULT false,
+  steps jsonb NOT NULL DEFAULT '[]'::jsonb,
+  evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
+  requested_by text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz,
+  PRIMARY KEY (tenant_id, id)
+);
+CREATE INDEX IF NOT EXISTS attack_run_ts_idx ON attack_run(tenant_id, created_at DESC);
+
+-- Demo infrastructure Holodeck deployed into the workspace's AWS / Proxmox.
+CREATE TABLE IF NOT EXISTS lab_deployment (
+  tenant_id uuid NOT NULL REFERENCES workspace(id) ON DELETE CASCADE,
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  provider text NOT NULL,                          -- aws | proxmox
+  template text NOT NULL,
+  name text NOT NULL,
+  params jsonb NOT NULL DEFAULT '{}'::jsonb,
+  status text NOT NULL DEFAULT 'creating',         -- creating | ready | failed | deleting | deleted
+  external_id text,
+  outputs jsonb NOT NULL DEFAULT '{}'::jsonb,
+  message text,
+  requested_by text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id)
+);
 `;
 
 function rlsSql(table) {

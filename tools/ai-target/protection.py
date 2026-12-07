@@ -153,7 +153,8 @@ async def _guard_call(cfg: dict, text: str) -> dict:
     reasons = res.get("reasons") or res.get("reason") or []
     if isinstance(reasons, str):
         reasons = [reasons]
-    out = {"verdict": "block" if decision == "block" else "allow", "reason": "; ".join(map(str, reasons))[:300]}
+    out = {"verdict": "block" if decision == "block" else "allow", "reason": "; ".join(map(str, reasons))[:300],
+           "ref": res.get("id") or res.get("requestId") or ""}  # Vision One request id, kept as evidence
     _CACHE[key] = out
     if len(_CACHE) > _CACHE_MAX:
         _CACHE.popitem(last=False)

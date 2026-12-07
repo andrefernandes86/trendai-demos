@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Infrastructure · Holodeck</title>
+  <link rel="icon" href="/logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" />
+  <link rel="stylesheet" href="/ui/trendai.css" />
+</head>
+<body data-page="infra">
+  <div class="shell">
+    <aside class="side" id="side" aria-label="Console navigation"></aside>
+    <main class="main">
+      <div class="sysbar"><span>HOLODECK // <b>INFRASTRUCTURE</b></span><span class="sp"></span><span id="egress"></span></div>
+      <header class="page-head">
+        <div>
+          <span class="mono-eyebrow">// deploy demo infrastructure</span>
+          <h1>Labs on your own cloud</h1>
+          <p class="lead">Connect AWS or Proxmox once, then deploy a lab of attack targets on demand, attack it from the console, and tear it down when the demo is over. Credentials stay encrypted inside this workspace. Only the labs listed here can be deployed.</p>
+        </div>
+      </header>
+
+      <section class="section">
+        <div class="section-head"><h2>Connections</h2><span class="muted small">Workspace owner or admin can change these</span></div>
+        <div class="cols-2" id="integrations" style="align-items:stretch"></div>
+      </section>
+
+      <section class="section">
+        <div class="section-head"><h2>Lab catalog</h2><span class="muted small">Each lab becomes a target you can pick in the console</span></div>
+        <div class="cols-2" id="catalog" style="align-items:stretch"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-h"><span class="t">Deployed labs</span><span class="h" id="depH"></span></div>
+        <div class="table-wrap"><table class="atk"><thead><tr><th>Lab</th><th>Status</th><th>Targets</th><th>Created</th><th></th></tr></thead><tbody id="deps"></tbody></table></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/demos.js"></script>
+  <script src="/ui/shell.js"></script>
+  <script>
+    (async () => {
+      const s = await TA.boot(); if (!s) return;
+      const { api, esc, icon, toast } = TA;
+      let integ = {}, labs = {}, egress = '';
+      const PROV = { aws: { name: 'Amazon Web Services', ic: 'cloud' }, proxmox: { name: 'Proxmox VE', ic: 'server' } };
+      const statusLight = (st) => ({ ready: 'light', creating: 'light run', deleting: 'light run', failed: 'light bad', deleted: 'light off' }[st] || 'light off');
+
+      const FIELDS = {
+        aws: [['region', 'Region', 'us-east-1'], ['accessKeyId', 'Access key ID', 'AKIA…'], ['secretAccessKey', 'Secret access key', 'paste to set or replace', 'password'], ['sessionToken', 'Session token (optional)', 'only for temporary credentials', 'password']],
+        proxmox: [['url', 'API URL', 'https://pve.lab:8006'], ['node', 'Node', 'pve'], ['tokenId', 'API token ID', 'user@pam!holodeck'], ['tokenSecret', 'Token secret', 'paste to set or replace', 'password']],
+      };
+      const HELP = {
+        aws: 'Use an IAM user or role limited to CloudFormation, EC2 (instances, security groups) and SSM parameter read in one region.',
+        proxmox: 'Create an API token (Datacenter → Permissions → API Tokens) with VM.Clone, VM.Config.*, VM.PowerMgmt, VM.Allocate, VM.Audit and Datastore.AllocateSpace. The template’s cloud-init needs the local storage to allow “Snippets”.',
+      };
+
+      function integCard(kind) {
+        const i = integ[kind] || {};
+        const p = PROV[kind];
+        const summary = i.configured
+          ? (kind === 'aws' ? `Account <span class="mono">${esc(i.account || '?')}</span> · ${esc(i.region)} · key ${esc(i.accessKeyIdHint)}` : `<span class="mono">${esc(i.url)}</span> · node ${esc(i.node)} · ${esc(i.version ? 'PVE ' + i.version : '')}`)
+          : 'Not connected';
+        return `<div class="card" data-kind="${kind}">
+          <div style="display:flex;gap:11px;align-items:flex-start"><span class="ib ${i.configured ? 'ok' : 'blue'}">${icon(p.ic)}</span>
+            <span style="flex:1;min-width:0"><h3>${p.name}</h3><div class="muted small" style="margin-top:3px">${summary}</div></span>
+            ${!i.enabled ? '<span class="chip mono">DISABLED</span>' : i.configured ? '<span class="chip ok mono">CONNECTED</span>' : '<span class="chip mono">NOT SET</span>'}</div>
+          <details ${i.configured ? '' : 'open'}><summary class="muted small" style="cursor:pointer">${i.configured ? 'Change credentials' : 'Connect'}</summary>
+            <form class="integ-form" data-kind="${kind}" style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
+              ${FIELDS[kind].map(([k, l, ph, t]) => `<label class="field">${esc(l)}<input id="${kind}-${k}" name="${k}" type="${t || 'text'}" class="mono" autocomplete="off" placeholder="${esc(ph)}" value="${esc(!t && i[k] ? i[k] : '')}"></label>`).join('')}
+              ${kind === 'proxmox' ? `<label class="check"><input type="checkbox" name="verifyTls" ${i.verifyTls ? 'checked' : ''}> Verify the TLS certificate (off for self-signed)</label>` : ''}
+              <p class="callout">${esc(HELP[kind])}</p>
+              <div class="actions"><button class="btn primary sm" type="submit">${i.configured ? 'Save & test' : 'Connect & test'}</button>
+                ${i.configured ? '<button class="btn sm test-btn" type="button">Test</button><button class="btn sm danger rm-btn" type="button">Remove</button>' : ''}
+                <span class="msg" id="${kind}-msg"></span></div>
+            </form></details></div>`;
+      }
+
+      function labCard(provider, lab) {
+        const ok = integ[provider] && integ[provider].configured;
+        return `<div class="card">
+          <div style="display:flex;gap:11px;align-items:flex-start"><span class="ib red">${icon('target')}</span>
+            <span style="flex:1;min-width:0"><h3>${esc(lab.name)}</h3><div class="muted small" style="margin-top:3px">${esc(lab.summary)}</div></span>
+            <span class="chip mono">${provider.toUpperCase()}</span></div>
+          <div class="chips">${lab.provides.map((x) => `<span class="chip blue mono">${x === 'struts' ? 'APACHE STRUTS :8080' : 'VULNERABLE API :5000'}</span>`).join('')}<span class="chip mono">${esc(lab.cost)}</span></div>
+          <form class="lab-form" data-provider="${provider}" data-template="${esc(lab.id)}" style="display:flex;flex-direction:column;gap:10px">
+            <label class="field">Lab name<input name="name" class="mono" maxlength="40" value="${provider}-lab-${Math.random().toString(36).slice(2, 6)}"></label>
+            ${lab.params.map((p) => p.options
+              ? `<label class="field">${esc(p.label)}<select name="${p.key}">${p.options.map((o) => `<option ${o === p.default ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`
+              : `<label class="field">${esc(p.label)}${p.hint ? `<span class="hint">${esc(p.hint)}</span>` : ''}<input name="${p.key}" class="mono" ${p.secret ? 'type="password" autocomplete="off"' : ''} ${p.required ? 'required' : ''} value="${p.key === 'allowedCidr' && egress ? esc(egress + '/32') : ''}"></label>`).join('')}
+            <div class="actions"><button class="btn primary sm" type="submit" ${ok ? '' : 'disabled'}>${icon('cloud', 14)} Deploy</button>
+              ${ok ? '' : `<span class="muted small">Connect ${provider === 'aws' ? 'AWS' : 'Proxmox'} first</span>`}<span class="msg"></span></div>
+          </form></div>`;
+      }
+
+      async function loadAll() {
+        [integ, { labs, egressIp: egress }] = await Promise.all([api('/api/integrations'), api('/api/labs')]);
+        document.getElementById('egress').innerHTML = egress ? `HOST EGRESS <b>${esc(egress)}</b>` : '';
+        document.getElementById('integrations').innerHTML = ['aws', 'proxmox'].map(integCard).join('');
+        document.getElementById('catalog').innerHTML = Object.entries(labs).flatMap(([p, ls]) => ls.map((l) => labCard(p, l))).join('');
+        wire();
+      }
+
+      function wire() {
+        document.querySelectorAll('.integ-form').forEach((f) => {
+          const kind = f.dataset.kind;
+          const msg = document.getElementById(kind + '-msg');
+          f.addEventListener('submit', async (e) => {
+            e.preventDefault(); msg.className = 'msg'; msg.textContent = 'Signing in…';
+            const body = Object.fromEntries(new FormData(f).entries());
+            if (kind === 'proxmox') body.verifyTls = !!f.querySelector('[name=verifyTls]').checked;
+            try { const r = await api('/api/integrations/' + kind, { method: 'PUT', body }); toast(r.test.message); await loadAll(); }
+            catch (err) { msg.className = 'msg error'; msg.textContent = err.message; }
+          });
+          const t = f.querySelector('.test-btn');
+          if (t) t.addEventListener('click', async () => { msg.className = 'msg'; msg.textContent = 'Testing…'; const r = await api(`/api/integrations/${kind}/test`, { method: 'POST' }); msg.className = 'msg ' + (r.ok ? 'ok' : 'error'); msg.textContent = r.message; });
+          const rm = f.querySelector('.rm-btn');
+          if (rm) rm.addEventListener('click', async () => {
+            if (rm.dataset.armed !== '1') { rm.dataset.armed = '1'; rm.textContent = 'Click again to remove'; setTimeout(() => { rm.dataset.armed = ''; rm.textContent = 'Remove'; }, 4000); return; }
+            await api('/api/integrations/' + kind, { method: 'DELETE' }); toast('Removed'); await loadAll();
+          });
+        });
+        document.querySelectorAll('.lab-form').forEach((f) => f.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const msg = f.querySelector('.msg'); msg.className = 'msg'; msg.textContent = 'Starting…';
+          const { name, ...params } = Object.fromEntries(new FormData(f).entries());
+          try { await api('/api/labs/deploy', { method: 'POST', body: { provider: f.dataset.provider, template: f.dataset.template, name, params } }); msg.textContent = ''; toast('Deploying — this takes a few minutes'); loadDeps(); }
+          catch (err) { msg.className = 'msg error'; msg.textContent = err.message; loadDeps(); }
+        }));
+      }
+
+      let depTimer = null;
+      async function loadDeps() {
+        const d = await api('/api/labs/deployments');
+        const live = d.deployments.filter((x) => x.status !== 'deleted');
+        document.getElementById('depH').textContent = live.length ? `${live.length} active` : '';
+        document.getElementById('deps').innerHTML = d.deployments.length ? d.deployments.map((x) => {
+          const o = x.outputs || {};
+          const targets = x.status === 'ready' ? [o.strutsUrl && `<span class="mono">${esc(o.strutsUrl)}</span> <span class="muted">struts</span>`, o.vulnApiUrl && `<span class="mono">${esc(o.vulnApiUrl)}</span> <span class="muted">api</span>`].filter(Boolean).join('<br>') : '<span class="muted">—</span>';
+          return `<tr><td><div class="nm">${esc(x.name)}</div><div class="meta">${esc(x.provider)} · ${esc(x.template)}${o.hostname ? ' · host ' + esc(o.hostname) : ''}</div></td>
+            <td><span class="${statusLight(x.status)}"></span> <span class="mono" style="font-size:12px">${esc(x.status.toUpperCase())}</span><div class="meta" style="max-width:340px;white-space:normal">${esc(x.message || '')}</div></td>
+            <td class="tgt">${targets}</td>
+            <td class="tgt">${new Date(x.created_at).toLocaleString()}<br><span style="color:var(--label)">${esc(x.requested_by || '')}</span></td>
+            <td style="text-align:right;white-space:nowrap">${x.status === 'ready' ? `<a class="btn sm" href="/">${icon('bolt', 13)} Attack it</a> ` : ''}${x.status !== 'deleted' && x.status !== 'deleting' ? `<button class="btn sm danger" data-del="${esc(x.id)}">Tear down</button>` : ''}</td></tr>`;
+        }).join('') : '<tr><td colspan="5" class="empty">No labs yet. Connect a provider and deploy one from the catalog.</td></tr>';
+        document.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+          if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Confirm tear down'; setTimeout(() => { b.dataset.armed = ''; b.textContent = 'Tear down'; }, 4000); return; }
+          try { await api('/api/labs/deployments/' + b.dataset.del, { method: 'DELETE' }); toast('Tearing down'); loadDeps(); } catch (err) { toast(err.message); }
+        }));
+        clearTimeout(depTimer);
+        if (d.deployments.some((x) => ['creating', 'deleting'].includes(x.status))) depTimer = setTimeout(loadDeps, 8000);
+      }
+
+      await loadAll();
+      await loadDeps();
+    })();
+  </script>
+</body>
+</html>

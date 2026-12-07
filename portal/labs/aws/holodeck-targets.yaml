@@ -1,0 +1,110 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Holodeck lab - one EC2 instance running deliberately vulnerable targets
+  (Apache Struts CVE-2017-5638 on :8080, Vulnerable REST API on :5000) for
+  attack-and-verify demos. Reachable ONLY from AllowedCidr. Optionally installs
+  a Trend Vision One agent so attacks on it can be confirmed in the tenant.
+  Delete the stack (Holodeck "Tear down") when the demo is over.
+
+Parameters:
+  AllowedCidr:
+    Type: String
+    Description: Who may reach the targets, e.g. the Holodeck host's public IP /32. Never 0.0.0.0/0.
+    AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}/(1[6-9]|2\d|3[0-2])$'
+    ConstraintDescription: An IPv4 CIDR from /16 to /32.
+  InstanceType:
+    Type: String
+    Default: t3.small
+    AllowedValues: [t3.micro, t3.small, t3.medium]
+  LabName:
+    Type: String
+    Default: holodeck-lab
+    AllowedPattern: '^[a-z0-9-]{3,40}$'
+    Description: Hostname of the lab server (the endpoint name in Vision One).
+  AgentInstallCommand:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: Optional - the Vision One agent install one-liner for Linux (Endpoint Inventory > Agent Installer).
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-x86_64
+
+Resources:
+  TargetSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Holodeck lab targets - lab access only
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 8080, ToPort: 8080, CidrIp: !Ref AllowedCidr, Description: Apache Struts target }
+        - { IpProtocol: tcp, FromPort: 5000, ToPort: 5000, CidrIp: !Ref AllowedCidr, Description: Vulnerable REST API }
+      Tags:
+        - { Key: holodeck, Value: 'true' }
+        - { Key: Name, Value: !Sub '${LabName}-sg' }
+
+  TargetInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      SecurityGroupIds: [!GetAtt TargetSecurityGroup.GroupId]
+      MetadataOptions: { HttpTokens: required }
+      Tags:
+        - { Key: holodeck, Value: 'true' }
+        - { Key: Name, Value: !Ref LabName }
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -ux
+          hostnamectl set-hostname ${LabName}
+          dnf install -y docker
+          systemctl enable --now docker
+          docker run -d --restart unless-stopped -p 8080:8080 --name struts andrefernandes86/demo-apachestruts-target
+          mkdir -p /opt/vulnapi
+          cat > /opt/vulnapi/app.py <<'APP'
+          from flask import Flask, request, jsonify
+          import sqlite3
+          app = Flask(__name__)
+          DB = "/tmp/vulnerable.db"
+          def init_db():
+              c = sqlite3.connect(DB)
+              c.execute("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, password TEXT NOT NULL)")
+              c.execute("CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, content TEXT NOT NULL, author_id INTEGER NOT NULL)")
+              c.commit(); c.close()
+          def query_db(q, args=(), one=False):
+              c = sqlite3.connect(DB); cur = c.cursor(); cur.execute(q, args); rv = cur.fetchall(); c.commit(); c.close()
+              return (rv[0] if rv else None) if one else rv
+          @app.route("/register", methods=["POST"])
+          def register():
+              query_db("INSERT INTO users (username, password) VALUES (?, ?)", (request.form.get("username"), request.form.get("password")))
+              return jsonify({"message": "registered"})
+          @app.route("/posts", methods=["GET", "POST"])
+          def posts():
+              if request.method == "POST":
+                  t, b, a = request.form.get("title"), request.form.get("content"), request.form.get("author_id")
+                  query_db(f"INSERT INTO posts (title, content, author_id) VALUES ('{t}', '{b}', {a})")  # deliberately injectable
+                  return jsonify({"message": "Post created!"})
+              return jsonify([{"id": p[0], "title": p[1], "content": p[2]} for p in query_db("SELECT * FROM posts")])
+          @app.route("/")
+          def index():
+              return "Vulnerable API (Holodeck lab)"
+          init_db()
+          app.run(host="0.0.0.0", port=5000)
+          APP
+          docker run -d --restart unless-stopped -p 5000:5000 -v /opt/vulnapi:/app -w /app --name vulnapi python:3.12-slim sh -c "pip install -q flask && python app.py"
+          cat > /opt/holodeck-agent.sh <<'AGENT'
+          ${AgentInstallCommand}
+          AGENT
+          if grep -q '[^[:space:]]' /opt/holodeck-agent.sh; then bash /opt/holodeck-agent.sh || true; fi
+
+Outputs:
+  PublicIp:
+    Value: !GetAtt TargetInstance.PublicIp
+  Hostname:
+    Value: !Ref LabName
+  InstanceId:
+    Value: !Ref TargetInstance
+  StrutsUrl:
+    Value: !Sub 'http://${TargetInstance.PublicIp}:8080'
+  VulnApiUrl:
+    Value: !Sub 'http://${TargetInstance.PublicIp}:5000'

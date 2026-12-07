@@ -33,6 +33,7 @@ import asyncio
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -253,6 +254,34 @@ async def mcp_list_tools() -> list[dict]:
         raise
     except Exception as e:
         raise HTTPException(502, f"Could not start the Vision One MCP server: {e}")
+
+
+@app.post("/api/mcp/call")
+async def api_mcp_call(body: dict):
+    """Run ONE Vision One MCP tool and return its raw result. Holodeck uses
+    this to verify attack outcomes against the tenant. Always launched with
+    -readonly=true, whatever the chat's Write Mode, so it can only read."""
+    name = str(body.get("name", "")).strip()
+    args = body.get("arguments") or {}
+    if not name or not isinstance(args, dict):
+        raise HTTPException(400, "Provide 'name' and an 'arguments' object.")
+    params = v1_mcp_params()
+    params.args = [a for a in params.args if not a.startswith("-readonly")] + ["-readonly=true"]
+    t0 = time.monotonic()
+    try:
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                result = await asyncio.wait_for(session.call_tool(name, args), timeout=TOOL_CALL_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        raise HTTPException(504, f"{name} timed out after {TOOL_CALL_TIMEOUT_SECONDS}s")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"Vision One MCP server error: {e}")
+    text = "\n".join(p for p in (getattr(c, "text", "") for c in (result.content or [])) if p)
+    return {"tool": name, "arguments": args, "isError": bool(getattr(result, "isError", False)),
+            "result": text, "ms": int((time.monotonic() - t0) * 1000)}
 
 
 # Category label for each tool-name prefix, used purely for the Capabilities

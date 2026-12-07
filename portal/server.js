@@ -27,6 +27,8 @@ const { Platform } = require('./platform');
 const db = require('./db');
 const auth = require('./auth');
 const tenancy = require('./tenancy');
+const attacks = require('./attacks');
+const integrations = require('./integrations');
 
 const PORT = process.env.PORTAL_PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -73,6 +75,20 @@ app.use(tenancy.attach);
 // --- Auth + tenancy routes -------------------------------------------------
 auth.mount(app, jsonParser);
 tenancy.mount(app, jsonParser, (actor, action, detail) => platform.log({ event: `${action}`, detail: `${actor} · ${detail}`, source: actor }));
+
+// Per-workspace activity (attack runs, lab deployments), stored under RLS.
+function tenantEvent(tenantId, e) {
+  db.tenantTx(tenantId, (c) => c.query(
+    'INSERT INTO activity_event(tenant_id, tool, kind, event, detail, source) VALUES($1,$2,$3,$4,$5,$6)',
+    [tenantId, e.tool || 'console', e.kind || 'info', e.event, e.detail || '', e.source || ''])).catch(() => {});
+}
+attacks.mount(app, jsonParser, tenancy, tenantEvent);
+integrations.mount(app, jsonParser, tenancy, tenantEvent);
+
+app.get('/api/console/events', tenancy.requireWorkspace, async (req, res) => {
+  const r = await tenancy.enterTenant(req, (c) => c.query('SELECT ts, tool, kind, event, detail, source FROM activity_event ORDER BY ts DESC LIMIT 40'));
+  res.json({ events: r.rows });
+});
 
 // Compatibility shim: older client scripts poll /api/session.
 app.get('/api/session', (req, res) => {
@@ -157,7 +173,13 @@ function shellPage(name) {
     sendPage(res, name);
   };
 }
-app.get(['/', '/index.html'], shellPage('welcome.html'));
+// Holodeck console (home) and its views.
+app.get(['/', '/index.html', '/console'], shellPage('console.html'));
+app.get('/console/run/:id', shellPage('attack.html'));
+app.get(['/console/coverage'], shellPage('coverage.html'));
+app.get(['/console/infrastructure'], shellPage('infra.html'));
+// Guided customer demo (light, story-led) keeps its own entry point.
+app.get(['/welcome'], shellPage('welcome.html'));
 app.get(['/guided', '/guided.html'], shellPage('guided.html'));
 app.get(['/plan', '/plan.html'], shellPage('plan.html'));
 app.get(['/run', '/run.html'], shellPage('run.html'));
