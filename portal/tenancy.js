@@ -80,6 +80,36 @@ function mount(app, jsonParser, audit) {
     res.json({ ok: true });
   });
 
+  // ---- GitHub App one-click creation (platform owner) ----
+  // Renders a self-submitting form that POSTs an app manifest to GitHub; GitHub
+  // creates the app under the owner's account and redirects back with ?code.
+  app.get('/qbit/github/manifest', requireOwner, async (req, res) => {
+    const state = auth.token(16);
+    await db.q('INSERT INTO oauth_state(state, redirect) VALUES($1,$2)', [state, '/qbit']);
+    const manifest = auth.buildManifest(auth.baseUrlFor(req));
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!doctype html><html><head><meta charset="utf-8"><title>Creating GitHub App…</title></head>
+      <body style="font-family:Inter,system-ui,sans-serif;background:#f6f8fb;color:#141a24;display:flex;min-height:100vh;align-items:center;justify-content:center">
+      <form id="f" action="https://github.com/settings/apps/new?state=${esc(state)}" method="post">
+        <input type="hidden" name="manifest" value='${esc(JSON.stringify(manifest))}'>
+        <p>Redirecting you to GitHub to create the app… <button type="submit">Continue</button></p>
+      </form>
+      <script>document.getElementById('f').submit();</script></body></html>`);
+  });
+
+  app.get('/auth/github/setup/callback', requireOwner, async (req, res) => {
+    const { code, state } = req.query;
+    if (!code || !state) return res.redirect('/qbit?github=missing');
+    const st = await db.q('DELETE FROM oauth_state WHERE state=$1 RETURNING redirect', [state]);
+    if (!st.rowCount) return res.redirect('/qbit?github=state');
+    const conv = await auth.httpsJson('POST', `https://api.github.com/app-manifests/${encodeURIComponent(code)}/conversions`, {});
+    if (!conv.json || !conv.json.client_id) return res.redirect('/qbit?github=convert');
+    await auth.storeGithubApp(conv.json);
+    await db.q('INSERT INTO platform_audit(actor, action, detail) VALUES($1,$2,$3)', [req.auth.login, 'github-app:created', conv.json.slug || '']);
+    res.redirect('/qbit?github=ok');
+  });
+
   // ---- service-provider (platform owner) panel ----
   app.get('/api/platform/overview', requireOwner, async (_req, res) => {
     const tenants = (await db.q(
@@ -88,7 +118,8 @@ function mount(app, jsonParser, audit) {
               (SELECT count(*)::int FROM membership m WHERE m.workspace_id=w.id) AS members
        FROM workspace w JOIN app_user o ON o.id=w.owner_user_id ORDER BY (w.status='pending') DESC, w.created_at DESC`)).rows;
     const dbs = db.status();
-    res.json({ tenants, rls: dbs, github: auth.configured() });
+    const gh = await db.getSetting('github_app');
+    res.json({ tenants, rls: dbs, github: { configured: await auth.configured(), name: gh && gh.value && gh.value.name, slug: gh && gh.value && gh.value.slug } });
   });
   app.post('/api/platform/tenant/:id/:action', jsonParser, requireOwner, async (req, res) => {
     const { id, action } = req.params;

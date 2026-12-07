@@ -22,7 +22,7 @@
 
 const { Pool } = require('pg');
 
-const GLOBAL_TABLES = ['app_user', 'workspace', 'membership', 'session', 'platform_owner', 'oauth_state', 'platform_audit'];
+const GLOBAL_TABLES = ['app_user', 'workspace', 'membership', 'session', 'platform_owner', 'oauth_state', 'platform_audit', 'platform_setting'];
 // Tenant-owned tables get tenant_id + forced RLS.
 const TENANT_TABLES = ['workspace_connection', 'saved_demo', 'integration', 'runner', 'runner_job', 'activity_event'];
 
@@ -90,6 +90,13 @@ CREATE TABLE IF NOT EXISTS platform_audit (
   action text NOT NULL,
   detail text,
   at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS platform_setting (
+  key text PRIMARY KEY,
+  value jsonb,
+  enc bytea,
+  updated_at timestamptz NOT NULL DEFAULT now()
 );
 
 -- ---- tenant-owned ----
@@ -254,7 +261,18 @@ async function platformTx(fn) {
   });
 }
 
+// ---- platform settings (global key/value; `enc` holds an encrypted secret) ----
+async function getSetting(key) {
+  const r = await q('SELECT value, enc FROM platform_setting WHERE key=$1', [key]);
+  return r.rowCount ? { value: r.rows[0].value, enc: r.rows[0].enc } : null;
+}
+async function setSetting(key, value, enc) {
+  await q(`INSERT INTO platform_setting(key, value, enc, updated_at) VALUES($1,$2,$3, now())
+           ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value, enc=EXCLUDED.enc, updated_at=now()`,
+    [key, value == null ? null : JSON.stringify(value), enc || null]);
+}
+
 function status() { return { rlsActive, reason: rlsReason, tenantTables: TENANT_TABLES.length }; }
 async function close() { if (pool) await pool.end(); }
 
-module.exports = { bootstrap, q, tx, tenantTx, platformTx, status, close, GLOBAL_TABLES, TENANT_TABLES };
+module.exports = { bootstrap, q, tx, tenantTx, platformTx, getSetting, setSetting, status, close, GLOBAL_TABLES, TENANT_TABLES };

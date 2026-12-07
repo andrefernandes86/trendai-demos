@@ -16,6 +16,7 @@
 const crypto = require('crypto');
 const https = require('https');
 const db = require('./db');
+const secrets = require('./secrets');
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const COOKIE = 'sid';
@@ -41,14 +42,45 @@ function httpsJson(method, url, { headers = {}, body } = {}) {
 
 function cfg() {
   return {
-    clientId: process.env.GITHUB_CLIENT_ID || '',
-    clientSecret: process.env.GITHUB_CLIENT_SECRET || '',
     baseUrl: (process.env.PUBLIC_BASE_URL || '').replace(/\/$/, ''),
     devLogin: process.env.DEV_LOGIN === '1',
     autoApprove: process.env.AUTO_APPROVE_WORKSPACES === '1',
   };
 }
-function configured() { const c = cfg(); return !!(c.clientId && c.clientSecret); }
+function baseUrlFor(req) { return cfg().baseUrl || `${req.protocol}://${req.get('host')}`; }
+
+/** GitHub App / OAuth credentials: from the DB (created via the manifest flow) or env. */
+async function githubCreds() {
+  const s = await db.getSetting('github_app');
+  if (s && s.value && s.value.client_id && s.enc) {
+    return { clientId: s.value.client_id, clientSecret: secrets.dec(s.enc), slug: s.value.slug, name: s.value.name, source: 'db' };
+  }
+  if (process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET) {
+    return { clientId: process.env.GITHUB_CLIENT_ID, clientSecret: process.env.GITHUB_CLIENT_SECRET, source: 'env' };
+  }
+  return { clientId: '', clientSecret: '', source: 'none' };
+}
+async function configured() { const c = await githubCreds(); return !!(c.clientId && c.clientSecret); }
+
+/** GitHub App manifest for one-click creation (POST to github.com/settings/apps/new). */
+function buildManifest(baseUrl) {
+  return {
+    name: 'TrendAI Demo Center',
+    url: baseUrl,
+    redirect_url: baseUrl + '/auth/github/setup/callback',
+    callback_urls: [baseUrl + '/auth/github/callback'],
+    public: false,
+    default_permissions: { emails: 'read' },
+    default_events: [],
+  };
+}
+
+/** Store the credentials returned by GitHub's app-manifest conversion. */
+async function storeGithubApp(conv) {
+  await db.setSetting('github_app',
+    { client_id: conv.client_id, slug: conv.slug, name: conv.name, app_id: conv.id, html_url: conv.html_url },
+    secrets.enc(conv.client_secret || ''));
+}
 
 // ---- user + workspace provisioning ----
 
@@ -131,16 +163,16 @@ async function destroySession(tok) { if (tok) await db.q('DELETE FROM session WH
 function mount(app, jsonParser) {
   const c = cfg();
 
-  app.get('/api/auth/config', (_req, res) => res.json({ github: configured(), devLogin: c.devLogin }));
+  app.get('/api/auth/config', async (_req, res) => res.json({ github: await configured(), devLogin: c.devLogin }));
 
   app.get('/auth/github', async (req, res) => {
-    if (!configured()) return res.status(503).send('GitHub sign-in is not configured.');
+    const creds = await githubCreds();
+    if (!creds.clientId) return res.status(503).send('GitHub sign-in is not configured.');
     const state = token(16);
     await db.q('INSERT INTO oauth_state(state, redirect) VALUES($1,$2)', [state, typeof req.query.next === 'string' ? req.query.next : '/']);
-    const redirectUri = (cfg().baseUrl || `${req.protocol}://${req.get('host')}`) + '/auth/github/callback';
     const u = new URL('https://github.com/login/oauth/authorize');
-    u.searchParams.set('client_id', c.clientId);
-    u.searchParams.set('redirect_uri', redirectUri);
+    u.searchParams.set('client_id', creds.clientId);
+    u.searchParams.set('redirect_uri', baseUrlFor(req) + '/auth/github/callback');
     u.searchParams.set('scope', 'read:user user:email');
     u.searchParams.set('state', state);
     res.redirect(u.toString());
@@ -148,12 +180,13 @@ function mount(app, jsonParser) {
 
   app.get('/auth/github/callback', async (req, res) => {
     try {
+      const creds = await githubCreds();
       const { code, state } = req.query;
       if (!code || !state) return res.redirect('/login?error=missing');
       const st = await db.q('DELETE FROM oauth_state WHERE state=$1 RETURNING redirect', [state]);
       if (!st.rowCount) return res.redirect('/login?error=state');
       const tok = await httpsJson('POST', 'https://github.com/login/oauth/access_token',
-        { body: { client_id: c.clientId, client_secret: c.clientSecret, code, redirect_uri: (cfg().baseUrl || `${req.protocol}://${req.get('host')}`) + '/auth/github/callback' } });
+        { body: { client_id: creds.clientId, client_secret: creds.clientSecret, code, redirect_uri: baseUrlFor(req) + '/auth/github/callback' } });
       const accessToken = tok.json && tok.json.access_token;
       if (!accessToken) return res.redirect('/login?error=token');
       const me = await httpsJson('GET', 'https://api.github.com/user', { headers: { Authorization: 'Bearer ' + accessToken } });
@@ -192,4 +225,4 @@ function mount(app, jsonParser) {
   });
 }
 
-module.exports = { mount, getSession, createSession, destroySession, configured, cfg, COOKIE, pickWorkspace, FREE_LIMITS, DEFAULT_FEATURES };
+module.exports = { mount, getSession, createSession, destroySession, configured, githubCreds, buildManifest, storeGithubApp, httpsJson, baseUrlFor, cfg, COOKIE, token, pickWorkspace, FREE_LIMITS, DEFAULT_FEATURES };
