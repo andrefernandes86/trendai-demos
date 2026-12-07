@@ -385,7 +385,8 @@ const SCENARIOS = [
     expect: 'TMAS finds critical vulnerabilities in the image (including CVE-2017-5638, the one the Struts test exploits) and the policy flags it.',
     async attack(ctx) {
       const s = await tmasScan(ctx, 'struts-image', 'Scan the image with TMAS');
-      const struts = s.all.find((x) => x.id === 'CVE-2017-5638');
+      // TMAS may file it under a GHSA id with the CVE as a related vulnerability.
+      const struts = s.all.find((x) => JSON.stringify(x).includes('CVE-2017-5638'));
       return { ...tmasOutcome('Container Security', 'image', s, struts ? 'including CVE-2017-5638' : ''),
         impact: `${s.v.totalVulnCount || 0} vulnerabilities (${s.v.criticalCount || 0} critical)${struts ? `, including CVE-2017-5638 in ${struts.name} ${struts.version}: the flaw the Struts RCE test exploits` : ''}; malware ${Number((s.rep.malware || {}).scanResult) > 0 ? 'found' : 'clean'}; ${s.sec.length} secret(s).` };
     },
@@ -705,6 +706,7 @@ async function runCampaign(tenantId, camp, playbook, deployment, login) {
 function gapFor(scn, run) {
   const ev = run.evidence || {};
   if (run.verdict === 'failed') return `The test could not run: ${ev.error || 'see the run'}.`;
+  if (run.verdict === 'unverified' && scn.id === 'api-sqli') return 'Nothing inspects the API: put a WAF in front of it, deploy Container Security runtime protection, or protect the host with an agent that runs Intrusion Prevention.';
   if (ev.agent && ev.agent.missing) return `Install a Vision One agent (Server & Workload Protection) on ${ev.agent.endpoint}, or deploy a lab with the agent install command, so this attack can be detected.`;
   const inl = ev.inline || [];
   if (run.verdict === 'confirmed' && !run.blocked && inl.some((i) => i.engine === 'AI Guard')) return 'AI Guard detected it but its policy action is Allow: set it to Block to stop it.';
