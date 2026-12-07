@@ -83,9 +83,9 @@ function mount(app, jsonParser, audit) {
   // ---- GitHub App one-click creation (platform owner) ----
   // Renders a self-submitting form that POSTs an app manifest to GitHub; GitHub
   // creates the app under the owner's account and redirects back with ?code.
-  app.get('/qbit/github/manifest', requireOwner, async (req, res) => {
+  app.get('/trendai/github/manifest', requireOwner, async (req, res) => {
     const state = auth.token(16);
-    await db.q('INSERT INTO oauth_state(state, redirect) VALUES($1,$2)', [state, '/qbit']);
+    await db.q('INSERT INTO oauth_state(state, redirect) VALUES($1,$2)', [state, '/trendai']);
     const manifest = auth.buildManifest(auth.baseUrlFor(req));
     const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -100,14 +100,14 @@ function mount(app, jsonParser, audit) {
 
   app.get('/auth/github/setup/callback', requireOwner, async (req, res) => {
     const { code, state } = req.query;
-    if (!code || !state) return res.redirect('/qbit?github=missing');
+    if (!code || !state) return res.redirect('/trendai?github=missing');
     const st = await db.q('DELETE FROM oauth_state WHERE state=$1 RETURNING redirect', [state]);
-    if (!st.rowCount) return res.redirect('/qbit?github=state');
+    if (!st.rowCount) return res.redirect('/trendai?github=state');
     const conv = await auth.httpsJson('POST', `https://api.github.com/app-manifests/${encodeURIComponent(code)}/conversions`, {});
-    if (!conv.json || !conv.json.client_id) return res.redirect('/qbit?github=convert');
+    if (!conv.json || !conv.json.client_id) return res.redirect('/trendai?github=convert');
     await auth.storeGithubApp(conv.json);
     await db.q('INSERT INTO platform_audit(actor, action, detail) VALUES($1,$2,$3)', [req.auth.login, 'github-app:created', conv.json.slug || '']);
-    res.redirect('/qbit?github=ok');
+    res.redirect('/trendai?github=ok');
   });
 
   // ---- service-provider (platform owner) panel ----
