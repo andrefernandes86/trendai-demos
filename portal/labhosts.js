@@ -216,7 +216,7 @@ const HOST_ATTACKS = {
     { title: 'Wait, then remove it', root: true, cmd: 'sleep 10; userdel hdbackdoor && echo "removed hdbackdoor (the change to /etc/passwd and /etc/shadow already happened)"' },
   ],
   'log-inspection': [
-    { title: 'Five failed SSH logins then a success', root: true, cmd: 'for i in 1 2 3 4 5; do logger -p auth.info -t "sshd[4242]" "Failed password for root from 203.0.113.7 port 51322 ssh2"; done; logger -p auth.info -t "sshd[4242]" "Accepted password for root from 203.0.113.7 port 51322 ssh2"; sleep 1; (tail -n 6 /var/log/auth.log 2>/dev/null || tail -n 6 /var/log/secure 2>/dev/null || journalctl -t sshd -n 6 --no-pager) | cut -c1-160' },
+    { title: 'Five failed SSH logins then a success', root: true, cmd: 'for i in 1 2 3 4 5; do logger -p auth.info -t "sshd[4242]" "Failed password for root from 203.0.113.7 port 51322 ssh2"; done; logger -p auth.info -t "sshd[4242]" "Accepted password for root from 203.0.113.7 port 51322 ssh2"; sleep 2; echo "--- entries from 203.0.113.7 now in the auth log:"; (grep -h "203.0.113.7" /var/log/auth.log /var/log/secure 2>/dev/null || journalctl -t "sshd[4242]" --no-pager 2>/dev/null | grep 203.0.113.7) | tail -n 6 | cut -c1-170' },
   ],
 };
 
@@ -256,7 +256,8 @@ async function runSteps(tenantId, host, stepDefs, ctx = {}, onStep = async () =>
       const cmd = typeof d.cmd === 'function' ? d.cmd(host, ctx) : d.cmd;
       const stdin = typeof d.stdin === 'function' ? d.stdin(host, ctx) : d.stdin;
       const shownIn = d.showStdin ? d.showStdin(host, ctx) : stdin;
-      const s = await push({ title: d.title, cmd: (d.root && host.username !== 'root' ? 'sudo ' : '') + cmd + (stdin != null ? `\n<<< stdin (${Buffer.byteLength(stdin)} bytes)\n${cut(shownIn, 1200)}` : ''), status: 'running', at: new Date().toISOString() });
+      // Show exactly how it runs: root steps go through sudo as one bash script.
+      const s = await push({ title: d.title, cmd: (d.root && host.username !== 'root' ? '# as root, via: sudo bash -c \'…\'\n' : '') + cmd + (stdin != null ? `\n<<< stdin (${Buffer.byteLength(stdin)} bytes)\n${cut(shownIn, 1200)}` : ''), status: 'running', at: new Date().toISOString() });
       const r = await exec(session.conn, cmd, { root: d.root, user: host.username, password: creds.password, stdin, timeout: d.timeout });
       const sudoFail = d.root && /sudo: a password is required|sudo: no tty present/i.test(r.out);
       Object.assign(s, { code: r.code, ms: r.ms, out: cut(r.out.trim() || '(no output)'),
