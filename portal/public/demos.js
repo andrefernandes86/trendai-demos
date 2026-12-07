@@ -1,5 +1,5 @@
 /**
- * Tool catalog for TrendAI Tools.
+ * Tool catalog for Holodeck (demos + tools).
  *
  * Every tool is served on the SAME origin as the portal, under its `path`
  * (e.g. https://trendai.secnerd.io/v1fs). The portal reverse-proxies each path
@@ -17,12 +17,12 @@
 window.TRENDAI_DEMOS = [
   {
     id: 'v1fs',
-    short: 'File Security Scanner',
+    short: 'File Security',
     svc: 'v1fs',
     uses: ['fileSecurity'],
     category: 'Demo Tools',
     path: '/v1fs',
-    title: 'TrendAI Vision One File Security',
+    title: 'Trend Vision One™ – File Security',
     subtitle: 'Use Case · Scan File Servers with the SDK',
     icon: 'shield',
     desc: 'Use case: scan on-premises file servers and network shares for malware with the TrendAI Vision One File Security SDK. Point it at a mounted share, run an on-demand scan, and download a PDF report of any detections.',
@@ -37,13 +37,13 @@ window.TRENDAI_DEMOS = [
   },
   {
     id: 'app-sec-file-sec',
-    short: 'AI Guard & File Security',
+    short: 'AI Guard',
     svc: 'appsec',
     uses: ['aiGuard', 'fileSecurity', 'llm'],
     category: 'Demo Tools',
     path: '/appsec',
-    title: 'TrendAI Vision One AI Guard & File Security',
-    subtitle: 'Use Case · Securing an AI Chatbots',
+    title: 'Trend Vision One™ – AI Guard (with File Security)',
+    subtitle: 'Use Case · Securing an AI Chatbot',
     icon: 'file',
     desc: 'Use case: an AI chatbot that lets users chat and upload files. Two TrendAI Vision One modules protect it — AI Guard inspects every prompt for injection/abuse, and File Security scans every uploaded file for malware before it is accepted.',
     steps: [
@@ -64,7 +64,7 @@ window.TRENDAI_DEMOS = [
     uses: [],
     category: 'Demo Tools',
     path: '/workload',
-    title: 'TrendAI Vision One — Server & Workload Protection',
+    title: 'Trend Vision One™ – Server & Workload Protection',
     subtitle: 'Use Case · Agent-Based Workload Defense',
     icon: 'server',
     desc: 'Use case: a protected server workload under attack. Simulates an attacker exploiting a command-injection vulnerability — a real malware download, a real outbound connection, a real exploit request, real file tampering, and real log activity — and shows all 5 protection modules independently catching it. If a real agent protects this host, its own Vision One console shows the matching detections.',
@@ -81,12 +81,12 @@ window.TRENDAI_DEMOS = [
   },
   {
     id: 'ai-scanner',
-    short: 'AI Scanner',
+    short: 'AI Scanner (TMAS)',
     svc: 'aiscanner',
     uses: ['visionOne', 'llm-per-scan'],
     category: 'Demo Tools',
     path: '/aiscanner',
-    title: 'TrendAI Vision One — AI Scanner',
+    title: 'Trend Vision One™ – AI Scanner (TMAS)',
     subtitle: 'Use Case · Red-Teaming a Local LLM',
     icon: 'scan',
     desc: 'Use case: mirrors the real `tmas aiscan llm` workflow — point at a live model, run a battery of adversarial tests, and review findings mapped to the OWASP Top 10 for LLM Applications. Every test sends a real prompt to a real local Ollama model and analyzes the real response; nothing is scripted.',
@@ -102,12 +102,12 @@ window.TRENDAI_DEMOS = [
   },
   {
     id: 'v1-chatbot',
-    short: 'Vision One Chatbot',
+    short: 'Vision One MCP',
     svc: 'v1chat',
     uses: ['visionOne', 'llm'],
     category: 'Demo Tools',
     path: '/v1chat',
-    title: 'TrendAI Vision One — Chatbot',
+    title: 'Trend Vision One™ – API & MCP Server',
     subtitle: 'Use Case · Conversational Vision One via MCP',
     icon: 'chat',
     desc: 'A chat interface in front of the real Trend Vision One MCP server (github.com/andrefernandes86/trendai-vision-one-mcp-server), built from source at image-build time. Every tool call is a genuine MCP tools/call over stdio to the real Go binary, which makes a real HTTPS call to the Trend Vision One API — Cloud Posture, IAM, Attack Surface Risk Management (CREM), Cloud Account Management, Email Security, Container Security, Endpoint Security, AI Security Guardrails, Cloud Risk Management, Workbench alerts, and Threat Intelligence. Nothing about the Vision One data shown is fabricated.',
@@ -148,12 +148,12 @@ window.TRENDAI_DEMOS = [
   },
   {
     id: 'smish',
-    short: 'Smish Detector',
+    short: 'Smishing Awareness',
     svc: 'smish',
     uses: [],
     category: 'Other',
     path: '/smish',
-    title: 'Smish Detector',
+    title: 'Smishing Awareness',
     subtitle: 'Smishing Awareness · Education',
     icon: 'phone',
     desc: 'A security-awareness demonstration of SMS phishing ("smishing"): shows what data a malicious link can silently collect from a device — for training and privacy awareness only.',
@@ -169,12 +169,12 @@ window.TRENDAI_DEMOS = [
   },
   {
     id: 'siemcalc',
-    short: 'SIEM Sizing Calculator',
+    short: 'Agentic SIEM Sizing',
     svc: 'siemcalc',
     uses: [],
     category: 'Business Tools',
     path: '/siemcalc',
-    title: 'TrendAI Agentic SIEM Sizing Calculator',
+    title: 'Trend Vision One™ – Agentic SIEM (Sizing)',
     subtitle: 'Sizing · Credit Calculator',
     icon: 'calc',
     desc: 'A 6-phase sizing wizard that calculates annual credit requirements for TrendAI Vision One — Agentic SIEM. Walks through log ingestion, endpoint/cloud, email/network, and CREM risk events, with a live totals sidebar and a year-by-year breakdown.',
@@ -195,7 +195,7 @@ window.TRENDAI_DEMOS = [
     category: 'Demo Tools',
     path: '/vulnapi',
     icon: 'scan',
-    title: 'Vulnerable API',
+    title: 'Vulnerable REST API — Attack Target',
     subtitle: 'Use Case · API & Container attacks',
     desc: 'A deliberately vulnerable REST API (login, posts, CRUD) with SQL injection, weak authentication and XSS. Attack it to show how Cloud Security, Container Security and a WAF catch common API flaws. Lab network only.',
     steps: [
@@ -209,13 +209,13 @@ window.TRENDAI_DEMOS = [
   },
   {
     id: 'struts-target',
-    short: 'Apache Struts target',
+    short: 'Apache Struts',
     svc: 'struts',
     uses: [],
     category: 'Demo Tools',
     path: '/struts',
     icon: 'server',
-    title: 'Apache Struts target',
+    title: 'Apache Struts — RCE Attack Target',
     subtitle: 'Use Case · Server exploit & virtual patching',
     desc: 'A vulnerable Apache Struts web application, standing in for an internet-facing plant or branch server. Exploit it to show Server & Workload Protection IPS (virtual patching) blocking the attack when an agent protects the host. Lab network only.',
     steps: [
