@@ -60,7 +60,7 @@ V1_SETTINGS: dict = {"api_key": "", "region": "us", "readonly": True}
 # can push the question out of a small context window. Off by default: the
 # keyword match can pick the wrong tools; the final answer is instead written
 # from a compact digest (see run_agent_turn). Turn on for very small contexts.
-LLM_SETTINGS: dict = {"targetType": "ollama", "endpointUrl": "", "apiKey": "", "model": "", "narrowTools": False}
+LLM_SETTINGS: dict = {"targetType": "ollama", "endpointUrl": "", "apiKey": "", "model": "", "narrowTools": False, "disableThinking": True}
 
 
 def mask_key(key: str) -> str:
@@ -126,6 +126,7 @@ def get_llm_settings():
         "hasApiKey": bool(LLM_SETTINGS["apiKey"]),
         "model": LLM_SETTINGS["model"],
         "narrowTools": LLM_SETTINGS.get("narrowTools", False),
+        "disableThinking": LLM_SETTINGS.get("disableThinking", True),
     }
 
 
@@ -146,6 +147,8 @@ async def save_llm_settings(body: dict):
     LLM_SETTINGS["model"] = str(body.get("model", "")).strip()
     if "narrowTools" in body:
         LLM_SETTINGS["narrowTools"] = bool(body["narrowTools"])
+    if "disableThinking" in body:
+        LLM_SETTINGS["disableThinking"] = bool(body["disableThinking"])
     return {"ok": True, **get_llm_settings()}
 
 
@@ -512,6 +515,10 @@ def mcp_tools_to_openai(tools: list[dict]) -> list[dict]:
     return out
 
 
+# None = not tried yet; False = this endpoint rejects reasoning_effort.
+_REASONING_PARAM_OK: bool | None = None
+
+
 async def llm_chat_completion(messages: list[dict], tools: list[dict]) -> dict:
     cfg = LLM_SETTINGS
     if cfg["targetType"] == "ollama":
@@ -528,14 +535,26 @@ async def llm_chat_completion(messages: list[dict], tools: list[dict]) -> dict:
         headers = {}
         if cfg["apiKey"]:
             headers["Authorization"] = "Bearer " + cfg["apiKey"]
+    payload = ({"model": model, "messages": messages, "tools": tools, "tool_choice": "auto"}
+               if tools else {"model": model, "messages": messages})
+    # Thinking models (gemma4, qwen3…) spend most of a small context window on
+    # reasoning and then return an empty answer; with reasoning off the same
+    # model answers in ~1s with fewer tokens. Endpoints that don't know the
+    # parameter (e.g. OpenAI non-reasoning models) are detected once and the
+    # request is retried without it.
+    global _REASONING_PARAM_OK
+    use_no_think = cfg.get("disableThinking", True) and _REASONING_PARAM_OK is not False
+    if use_no_think:
+        payload["reasoning_effort"] = "none"
     try:
         async with httpx.AsyncClient(timeout=180) as client:
-            resp = await client.post(
-                base + "/chat/completions",
-                json=({"model": model, "messages": messages, "tools": tools, "tool_choice": "auto"}
-                      if tools else {"model": model, "messages": messages}),
-                headers=headers,
-            )
+            resp = await client.post(base + "/chat/completions", json=payload, headers=headers)
+            if use_no_think and resp.status_code == 400 and "reasoning" in resp.text.lower():
+                _REASONING_PARAM_OK = False
+                payload.pop("reasoning_effort", None)
+                resp = await client.post(base + "/chat/completions", json=payload, headers=headers)
+            elif use_no_think and resp.status_code < 400:
+                _REASONING_PARAM_OK = True
     except httpx.HTTPError as e:
         raise HTTPException(502, f"Could not reach the LLM endpoint: {e}")
     if resp.status_code >= 400:
@@ -548,6 +567,22 @@ async def llm_chat_completion(messages: list[dict], tools: list[dict]) -> dict:
 
 TOOL_CALL_TIMEOUT_SECONDS = 60
 CHAT_TURN_TIMEOUT_SECONDS = 240
+
+
+def compact_tool_result(text: str, max_items: int = 5) -> str:
+    """Shrink a Vision One tool result for the final-answer prompt: keep the
+    list totals and the scalar fields of the first few items, drop nested
+    objects and long strings. A 4 KB alert page becomes a few hundred chars."""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return str(text)[:600]
+    if isinstance(data, dict) and isinstance(data.get("items"), list):
+        head = {k: v for k, v in data.items() if k != "items" and not isinstance(v, (list, dict))}
+        head["items"] = [{k: v for k, v in it.items() if isinstance(v, (str, int, float, bool)) and len(str(v)) < 120}
+                         for it in data["items"][:max_items] if isinstance(it, dict)]
+        return json.dumps(head)
+    return json.dumps(data)[:900]
 
 
 async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: list[dict]) -> dict:
@@ -684,7 +719,7 @@ async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: lis
     # disabled over only the data fetched, so the model must answer the question.
     # A compact prompt keeps it inside small context windows.
     if tool_call_log:
-        digest = "\n\n".join(f"[{t['name']}]\n{t['result'][:1500]}" for t in tool_call_log[-6:])
+        digest = "\n\n".join(f"[{t['name']}]\n{compact_tool_result(t['result'])}" for t in tool_call_log[-6:])
         final_msgs = [
             {"role": "system", "content": "You are a Trend Vision One analyst. Answer only from the data provided. Be concise and "
                                           "specific. In list results, totalCount is the total number of matching records; count "
