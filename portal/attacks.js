@@ -389,7 +389,7 @@ const SCENARIOS = [
   ...[
     ['workload-malware', 'anti-malware', 'Malware drop on a server', 'MITRE T1105 · T1204', 'Anti-Malware', 'Writes a real EICAR file on the lab host, the way a dropper would.', 'Anti-Malware quarantines the file and raises a detection.', ['eicar']],
     ['workload-c2', 'web-reputation', 'Callback to a malicious URL', 'MITRE T1071.001', 'Web Reputation', 'Makes the lab host reach a Trend web-reputation test domain, like a C2 beacon.', 'Web Reputation blocks the connection and raises a detection.', ['web reputation', 'wrs', 'c&c callback']],
-    ['workload-ips', 'host-ips', 'Exploit traffic to a server', 'MITRE T1190', 'Intrusion Prevention', 'Sends real exploit payloads matching TippingPoint rules across the lab network.', 'Intrusion Prevention blocks the request and raises a detection.', ['intrusion prevention', 'tippingpoint', 'ips']],
+    ['workload-ips', 'host-ips', 'Exploit traffic to a server', 'MITRE T1190', 'Intrusion Prevention', 'Sends real exploit payloads matching TippingPoint rules across the lab network.', 'Intrusion Prevention blocks the request and raises a detection.', ['intrusion prevention', 'tippingpoint']],
     ['workload-integrity', 'integrity-monitoring', 'Unauthorized account added', 'MITRE T1136.001', 'Integrity Monitoring', 'Appends an attacker account to a monitored passwd-style file.', 'Integrity Monitoring reports the change (needs a rule for that path).', ['integrity monitoring', 'integrity']],
     ['workload-logs', 'log-inspection', 'SSH brute force then login', 'MITRE T1110', 'Log Inspection', 'Writes five failed SSH logins then a success from one IP to the host’s auth log.', 'Log Inspection reports the brute-force pattern (needs a rule for that log).', ['log inspection', 'brute']],
   ].map(([id, mod, name, technique, module, summary, expect, keywords]) => ({
@@ -420,10 +420,12 @@ function targetFor(scn, deployment) {
 // verification
 // ---------------------------------------------------------------------------
 
+// Whole-word match only: a substring match let "ips" hit "relationships" or
+// an IP list and reported a detection that never happened.
 function keywordHit(obj, keywords) {
   if (!keywords || !keywords.length) return null;
-  const t = JSON.stringify(obj).toLowerCase();
-  return keywords.find((k) => t.includes(k.toLowerCase())) || null;
+  const t = JSON.stringify(obj);
+  return keywords.find((k) => new RegExp(`(^|[^a-z0-9])${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9])`, 'i').test(t)) || null;
 }
 
 async function mcpCall(name, args) {
@@ -457,7 +459,8 @@ async function verify(ctx, run, outcome) {
     await ctx.step('verify-inline', 'Vision One tenant answer', async () => {
       const ok = ev.proof.find((p) => p.ok);
       if (ok) confirmed = true;
-      return { status: ok ? 'done' : 'warn', detail: ev.proof.map((p) => `${p.source}: ${p.detail}`).join(' · ') };
+      return { status: ok ? 'done' : 'warn', detail: ev.proof.map((p) => `${p.source}: ${p.detail}`).join(' · '),
+        tx: ev.proof.map((p) => ({ cmd: `check: did ${p.source} return real tenant data?`, out: `${p.ok ? 'yes' : 'no'} · ${p.detail}` })) };
     });
   }
   if (!outcome.keywords || !outcome.keywords.length) return { confirmed, evidence: ev };
