@@ -335,18 +335,18 @@ const CONNECTORS = {
       const [a, b] = await Promise.all([request(this.base + '/api/settings/v1'), request(this.base + '/api/settings/llm')]);
       return a.ok && b.ok ? { ok: true, json: { ...a.json, llm: b.json } } : (a.ok ? b : a);
     },
-    desired(r) {
+    desired(r, d) {
       const ep = r.llmFor('v1chat');
       const llm = !ep ? null : (ep.baseUrl === BUNDLED_OLLAMA
         ? { targetType: 'ollama', endpointUrl: '', apiKey: '', model: ep.model }
         : { targetType: 'openai', endpointUrl: openaiBase(ep), apiKey: ep.apiKey || '', model: ep.model });
       if (!r.v1Key && !llm) return null;
-      return { v1: r.v1Key ? { apiKey: r.v1Key, region: r.regionId } : null, llm };
+      return { v1: r.v1Key ? { apiKey: r.v1Key, region: r.regionId, readonly: d.demoInfra.mcpReadOnly !== false } : null, llm };
     },
-    unconfigured(cur, want) { return want.v1 && !cur.hasApiKey; },
+    unconfigured(cur, want) { return want.v1 && (!cur.hasApiKey || cur.readonly !== want.v1.readonly); },
     async push(want, cur) {
       if (want.v1) {
-        const a = await request(this.base + '/api/settings/v1', { method: 'POST', body: { ...want.v1, readonly: cur.readonly !== false } });
+        const a = await request(this.base + '/api/settings/v1', { method: 'POST', body: want.v1 });
         if (!a.ok) return a;
       }
       if (want.llm) {
