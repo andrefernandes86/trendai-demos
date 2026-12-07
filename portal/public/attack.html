@@ -88,7 +88,7 @@
         const ev = r.evidence || {};
         const rows = [];
         if (ev.impact) rows.push(['Impact', esc(ev.impact) + (ev.vulnerable ? ' <span class="chip warn mono">TARGET VULNERABLE</span>' : '')]);
-        (ev.inline || []).forEach((i) => rows.push([i.engine, `<span class="chip ${i.verdict === 'block' ? 'bad' : i.reason ? 'warn' : ''} mono">${esc(i.verdict.toUpperCase())}</span> ${esc(i.stage || '')}${i.reason ? '<br>' + esc(i.reason) : ''}${i.ref ? `<br><span class="mono" style="color:var(--muted);font-size:11.5px">ref ${esc(i.ref)}</span>` : ''}${i.sha256 ? `<br><span class="mono" style="color:var(--muted);font-size:11px">sha256 ${esc(i.sha256.slice(0, 24))}…</span>` : ''}`]));
+        (ev.inline || []).forEach((i) => rows.push([i.engine, `<span class="chip ${i.verdict === 'block' ? 'bad' : i.reason && !/no policy violation|no violation|not detected|^empty$/i.test(i.reason) ? 'warn' : 'ok'} mono">${esc(i.verdict.toUpperCase())}</span> ${esc(i.stage || '')}${i.reason ? '<br>' + esc(i.reason) : ''}${i.ref ? `<br><span class="mono" style="color:var(--muted);font-size:11.5px">ref ${esc(i.ref)}</span>` : ''}${i.sha256 ? `<br><span class="mono" style="color:var(--muted);font-size:11px">sha256 ${esc(i.sha256.slice(0, 24))}…</span>` : ''}`]));
         if (ev.workbench) rows.push(['Workbench (API)', ev.workbench.matches && ev.workbench.matches.length
           ? ev.workbench.matches.map((m) => `<span class="mono">${esc(m.id)}</span> · ${esc(m.model)} <span class="chip mono">${esc(m.severity || '')}</span>`).join('<br>')
           : `${esc(ev.workbench.total)} alert(s) in the window, none matching yet`]);

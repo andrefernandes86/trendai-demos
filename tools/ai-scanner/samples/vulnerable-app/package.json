@@ -1,0 +1,2 @@
+{ "name": "northbridge-payments-web", "version": "1.4.0", "private": true,
+  "dependencies": { "lodash": "4.17.4", "minimist": "1.2.0", "axios": "0.18.0" } }

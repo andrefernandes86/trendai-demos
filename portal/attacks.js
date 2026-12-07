@@ -434,6 +434,8 @@ async function mcpCall(name, args) {
   let data = null; try { data = JSON.parse(r.data.result); } catch (_) { /* text */ }
   return { raw: r.data.result, data, ms: r.data.ms };
 }
+// Reasons that describe a clean or uninspected result, never a detection.
+const CLEAN_REASON = /^empty$|error|not inspected|no policy violation|no violation|not detected/i;
 const alertList = (items) => items.slice(0, 5).map((a) => `- ${a.id} · ${a.model || a.name || '?'} · ${a.severity || ''} · ${a.createdDateTime || ''}`).join('\n');
 
 async function verify(ctx, run, outcome) {
@@ -448,7 +450,7 @@ async function verify(ctx, run, outcome) {
       // Detected = blocked, or (AI Guard only) a detection reported under an
       // allow policy. File Security allow results are clean files.
       const hit = ev.inline.find((i) => i.verdict === 'block'
-        || (i.engine === 'AI Guard' && i.verdict === 'allow' && i.reason && !/^empty$|error|not inspected/i.test(i.reason)));
+        || (i.engine === 'AI Guard' && i.verdict === 'allow' && i.reason && !CLEAN_REASON.test(i.reason)));
       if (hit) confirmed = true;
       return { status: hit ? 'done' : 'warn',
         detail: hit ? (hit.verdict === 'block' ? `${hit.engine} blocked it` : `${hit.engine} detected it; the tenant policy is set to allow, so it was not blocked`) : 'Vision One inspected it and did not flag it',

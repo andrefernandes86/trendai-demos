@@ -36,7 +36,9 @@ import pty
 import re
 import select
 import struct
+import asyncio
 import subprocess
+import time
 import tempfile
 import termios
 import threading
@@ -115,6 +117,60 @@ async def save_settings(body: dict):
         SETTINGS["ollama_base"] = base
     return {"ok": True, "hasApiKey": bool(SETTINGS["api_key"]), "maskedKey": mask_key(SETTINGS["api_key"]),
             "ollamaBaseUrl": ollama_base()}
+
+
+# --- Artifact scans (Container Security / Code Security) ---------------
+# Holodeck's one-click tests run `tmas scan` on two ALLOWLISTED artifacts only;
+# nothing user-supplied reaches the command line.
+ARTIFACTS = {
+    "struts-image": {
+        "ref": "registry:andrefernandes86/demo-apachestruts-target:latest",
+        "flags": ["--vulnerabilities", "--malware", "--secrets"],
+        "label": "Container image used by the Apache Struts lab target",
+    },
+    "vulnerable-code": {
+        "ref": "dir:" + str(APP_DIR / "samples" / "vulnerable-app"),
+        "flags": ["--vulnerabilities", "--secrets"],
+        "label": "Source repository of the sample payments service",
+    },
+}
+
+
+@app.post("/api/artifact-scan")
+async def artifact_scan(body: dict):
+    art = ARTIFACTS.get(str(body.get("artifact", "")))
+    if not art:
+        raise HTTPException(400, "artifact must be one of: " + ", ".join(ARTIFACTS))
+    if not SETTINGS["api_key"]:
+        raise HTTPException(400, "Set the Vision One API key (Connections) first")
+    region = SETTINGS.get("region") or "us-east-1"
+    cmd = [TMAS_BIN, "scan", art["ref"], *art["flags"], "--region", region,
+           "--evaluatePolicy", "--redacted", "--output", "json"]
+    env = {**os.environ, "TMAS_API_KEY": SETTINGS["api_key"], "HOME": SCAN_WORKDIR}
+    t0 = time.time()
+    try:
+        proc = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, timeout=900,
+                                       env=env, cwd=SCAN_WORKDIR)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "tmas scan did not finish within 15 minutes")
+    report = None
+    out = proc.stdout.strip()
+    try:
+        report = json.loads(out[out.index("{"):]) if "{" in out else None
+    except ValueError:
+        report = None
+    # tmas exits 0 when the scan passes, 2 when it violates the Vision One
+    # Code Security policy; anything else is a failed scan.
+    return {
+        "artifact": art["ref"], "label": art["label"],
+        "command": " ".join(cmd[1:]),
+        "exitCode": proc.returncode,
+        "policyViolated": proc.returncode == 2,
+        "ok": proc.returncode in (0, 2) and report is not None,
+        "seconds": round(time.time() - t0, 1),
+        "report": report,
+        "stderr": proc.stderr[-3000:],
+    }
 
 
 # --- Ollama model discovery --------------------------------------------

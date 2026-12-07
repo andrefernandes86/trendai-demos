@@ -15,6 +15,7 @@ beyond the chunk cap is never silently ignored: it is either blocked
 """
 
 import asyncio
+import re
 import collections
 import hashlib
 import io
@@ -161,6 +162,10 @@ async def _guard_call(cfg: dict, text: str) -> dict:
     return out
 
 
+# AI Guard explains clean verdicts too ("no policy violation(s) detected").
+CLEAN_REASON = re.compile(r"no policy violation|no violation|not detected", re.I)
+
+
 async def ai_guard_scan(cfg: dict, text: str, stage: str) -> dict:
     """Scan arbitrary-length text. cfg = CONFIG['trend']['ai_guard']."""
     t0 = time.time()
@@ -180,7 +185,8 @@ async def ai_guard_scan(cfg: dict, text: str, stage: str) -> dict:
     # Detections reported under an "allow" policy (the tenant logs instead of
     # blocking) still count as detections; keep their reasons and the Vision
     # One request id so the run can show them as evidence.
-    detected = sorted({r["reason"] for r in results if r["verdict"] == "allow" and r.get("reason")})
+    detected = sorted({r["reason"] for r in results if r["verdict"] == "allow" and r.get("reason")
+                       and not CLEAN_REASON.search(r["reason"])})
     refs = [r.get("ref") for r in results if r.get("ref")]
     out = {**base, "chunks": len(chunks), "scanned_chunks": min(len(chunks), cap), "blocked_chunks": blocked,
            "bytes": len(text.encode("utf-8", "replace")), "ms": int((time.time() - t0) * 1000),

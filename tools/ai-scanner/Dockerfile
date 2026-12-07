@@ -27,5 +27,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app.py index.html ./
 
+# Code Security demo: a deliberately vulnerable sample project, plus leaked
+# credentials generated now (random, never committed) for the secret scanner.
+COPY samples ./samples
+RUN python samples/make_secrets.py
+
 EXPOSE 8000
 CMD ["python", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
