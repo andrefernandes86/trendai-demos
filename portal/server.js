@@ -16,6 +16,7 @@
  * is shared.
  */
 
+const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const cookieParser = require('cookie-parser');
@@ -172,6 +173,16 @@ app.get(['/workspace', '/workspace.html'], shellPage('workspace.html'));
 app.get(['/system', '/system.html'], shellPage('system.html'));
 app.get('/tool/:id', shellPage('tool.html'));
 
+// Design mockups, served behind sign-in so they open on this domain.
+const MOCKUP_DIR = path.join(__dirname, 'mockups');
+app.get('/mockups/:name', (req, res) => {
+  if (!req.auth) return res.redirect('/signin');
+  const file = path.join(MOCKUP_DIR, String(req.params.name).replace(/[^a-z0-9-]/gi, '') + '.html');
+  if (!fs.existsSync(file)) return res.status(404).send('No such mockup');
+  res.type('html').send('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    + '<meta name="viewport" content="width=device-width,initial-scale=1">' + fs.readFileSync(file, 'utf8') + '</html>');
+});
+
 // Service-provider (platform owner) panel.
 app.get(['/trendai', '/trendai.html'], (req, res) => {
   if (!req.auth) return sendPage(res, 'signin.html');
@@ -263,9 +274,27 @@ async function start() {
   console.log(`[db] RLS ${s.rlsActive ? 'ACTIVE (forced)' : 'INACTIVE'} — ${s.reason || 'ok'}`);
   app.listen(PORT, () => {
     console.log(`Holodeck portal listening on :${PORT}`);
-    // Re-push the most recently active workspace's keys after a tool restarts.
-    setInterval(() => syncer.syncAll('interval').catch(() => {}), SYNC_INTERVAL_MS);
+    // The tools keep their config in memory, so after the portal or a tool
+    // restarts, re-push the most recently saved workspace's connections
+    // without waiting for someone to open the Connections page.
+    const pushLatest = async (reason) => {
+      try {
+        if (!syncer.lastStore) {
+          const store = await latestTenantStore();
+          if (store) return void (await syncer.syncAll(reason, store));
+        }
+        await syncer.syncAll(reason);
+      } catch (e) { console.error('[sync]', e.message); }
+    };
+    setTimeout(() => pushLatest('startup'), 5000);
+    setInterval(() => pushLatest('interval'), SYNC_INTERVAL_MS);
   });
+}
+
+/** The workspace whose connections were saved most recently (last writer wins). */
+async function latestTenantStore() {
+  const r = await db.platformTx((c) => c.query('SELECT tenant_id FROM workspace_connection ORDER BY updated_at DESC LIMIT 1'));
+  return r.rowCount ? new TenantConnectionStore(r.rows[0].tenant_id).load() : null;
 }
 
 start().catch((e) => { console.error('[portal] failed to start:', e); process.exit(1); });

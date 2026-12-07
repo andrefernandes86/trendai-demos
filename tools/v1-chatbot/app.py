@@ -44,7 +44,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 APP_DIR = Path(__file__).parent
-OLLAMA_BASE = "http://ollama:11434"
+OLLAMA_BASE = os.environ.get("OLLAMA_BASE_URL", "http://ollama:11434").rstrip("/")
 V1_MCP_BIN = "/usr/local/bin/v1-mcp-server"
 REGIONS = ["us", "eu", "au", "jp", "sg", "in", "mea"]
 MAX_TOOL_ROUNDS = 6
@@ -177,7 +177,12 @@ def ollama_list_models() -> list[dict]:
 
 @app.get("/api/llm/local-models")
 def api_local_models():
-    return {"models": ollama_list_models()}
+    # No bundled Ollama is normal when an external LLM is configured: report it,
+    # don't fail the page load with a 502.
+    try:
+        return {"models": ollama_list_models()}
+    except HTTPException as e:
+        return {"models": [], "error": e.detail}
 
 
 @app.post("/api/llm/target-models")
@@ -519,7 +524,8 @@ async def llm_chat_completion(messages: list[dict], tools: list[dict]) -> dict:
         async with httpx.AsyncClient(timeout=180) as client:
             resp = await client.post(
                 base + "/chat/completions",
-                json={"model": model, "messages": messages, "tools": tools, "tool_choice": "auto"},
+                json=({"model": model, "messages": messages, "tools": tools, "tool_choice": "auto"}
+                      if tools else {"model": model, "messages": messages}),
                 headers=headers,
             )
     except httpx.HTTPError as e:
@@ -645,6 +651,25 @@ async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: lis
         raise
     except Exception as e:
         raise HTTPException(502, f"Vision One MCP server error: {e}")
+
+    # Out of tool rounds. Ask once more with tools disabled and only the data
+    # already fetched, so the model must answer instead of calling more tools.
+    # A compact prompt keeps it inside small context windows.
+    if tool_call_log:
+        digest = "\n\n".join(f"[{t['name']}]\n{t['result'][:1500]}" for t in tool_call_log[-6:])
+        final_msgs = [
+            {"role": "system", "content": "You are a Trend Vision One analyst. Answer only from the data provided. Be concise and specific."},
+            {"role": "user", "content": f"Question: {user_msg}\n\nVision One data already retrieved:\n{digest}\n\n"
+                                        "Answer the question now from this data. Do not ask to call tools."},
+        ]
+        try:
+            completion = await llm_chat_completion(final_msgs, [])
+            text = (((completion.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+            if text and "<tool_call>" not in text.lower():
+                CHAT_HISTORY.append({"role": "assistant", "content": text})
+                return {"reply": text, "toolCalls": tool_call_log, "grounded": True}
+        except HTTPException:
+            pass
 
     fallback = (
         "I made several Vision One tool calls but didn't reach a final answer within the step limit. "

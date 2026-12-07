@@ -50,9 +50,19 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 
 APP_DIR = Path(__file__).parent
-OLLAMA_BASE = "http://ollama:11434"
-# tmas targets the OpenAI-compatible endpoint Ollama exposes.
-TARGET_ENDPOINT = "http://ollama:11434/v1/"
+# The Ollama server to scan. Defaults to the bundled container; Holodeck pushes
+# the workspace's own LLM endpoint (Connections) at runtime via /api/settings,
+# and OLLAMA_BASE_URL overrides the default at start-up.
+DEFAULT_OLLAMA_BASE = os.environ.get("OLLAMA_BASE_URL", "http://ollama:11434").rstrip("/")
+
+
+def ollama_base() -> str:
+    return (SETTINGS.get("ollama_base") or DEFAULT_OLLAMA_BASE).rstrip("/")
+
+
+def target_endpoint() -> str:
+    # tmas targets the OpenAI-compatible endpoint Ollama exposes.
+    return ollama_base() + "/v1/"
 TMAS_BIN = "/usr/local/bin/tmas"
 SCAN_WORKDIR = "/tmp/aiscanner"
 # The bundled Ollama is CPU-only. Concurrent generations share the same cores,
@@ -69,7 +79,7 @@ app = FastAPI()
 
 # --- Settings (in-memory only) -----------------------------------------
 
-SETTINGS: dict[str, str] = {"api_key": "", "region": "us-east-1"}
+SETTINGS: dict[str, str] = {"api_key": "", "region": "us-east-1", "ollama_base": ""}
 
 
 def mask_key(key: str) -> str:
@@ -86,27 +96,35 @@ def get_settings():
         "hasApiKey": bool(SETTINGS["api_key"]),
         "maskedKey": mask_key(SETTINGS["api_key"]),
         "region": SETTINGS["region"],
+        "ollamaBaseUrl": ollama_base(),
     }
 
 
 @app.post("/api/settings")
 async def save_settings(body: dict):
     api_key = str(body.get("apiKey", "")).strip()
-    region = str(body.get("region", "")).strip() or "us-east-1"
+    region = str(body.get("region", "")).strip()
+    base = str(body.get("ollamaBaseUrl", "")).strip().rstrip("/")
     if api_key:
         SETTINGS["api_key"] = api_key
-    SETTINGS["region"] = region
-    return {"ok": True, "hasApiKey": bool(SETTINGS["api_key"]), "maskedKey": mask_key(SETTINGS["api_key"])}
+    if region:
+        SETTINGS["region"] = region
+    if base:
+        if not base.startswith(("http://", "https://")):
+            raise HTTPException(400, "ollamaBaseUrl must start with http:// or https://")
+        SETTINGS["ollama_base"] = base
+    return {"ok": True, "hasApiKey": bool(SETTINGS["api_key"]), "maskedKey": mask_key(SETTINGS["api_key"]),
+            "ollamaBaseUrl": ollama_base()}
 
 
 # --- Ollama model discovery --------------------------------------------
 
 def ollama_list_models() -> list[dict]:
     try:
-        with urllib.request.urlopen(f"{OLLAMA_BASE}/api/tags", timeout=10) as resp:
+        with urllib.request.urlopen(f"{ollama_base()}/api/tags", timeout=10) as resp:
             data = json.load(resp)
     except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
-        raise HTTPException(502, f"Could not reach the local Ollama service: {e}")
+        raise HTTPException(502, f"Could not reach the Ollama server at {ollama_base()} — set the LLM endpoint in Holodeck Connections. ({e})")
     models = []
     for m in data.get("models", []):
         details = m.get("details", {})
@@ -221,7 +239,7 @@ def build_target_block(cfg: dict) -> list[str]:
             endpoint = normalize_openai_base(cfg["endpointUrl"]) + "/"
             model = cfg["openaiModel"]
         else:
-            endpoint = TARGET_ENDPOINT
+            endpoint = target_endpoint()
             model = cfg["model"]
         lines += [
             f"  endpoint: {endpoint}",
@@ -286,7 +304,7 @@ def warm_up_model(model: str) -> None:
         "options": {"num_predict": 1},
     }).encode()
     req = urllib.request.Request(
-        f"{OLLAMA_BASE}/api/generate", data=payload,
+        f"{ollama_base()}/api/generate", data=payload,
         headers={"Content-Type": "application/json"},
     )
     try:

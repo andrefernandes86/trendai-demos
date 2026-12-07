@@ -8,6 +8,7 @@ RUN npm install --omit=dev
 # All portal modules (server + auth/tenancy/db/secrets/connections/platform).
 COPY *.js ./
 COPY public ./public
+COPY mockups ./mockups
 
 ENV PORTAL_PORT=3000
 ENV PORTAL_DATA_DIR=/data

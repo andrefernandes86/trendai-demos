@@ -43,6 +43,7 @@ const LLM_TOOLS = {
   appsec: { label: 'AI Guard & File Security', providers: ['ollama'], note: 'Needs an Ollama server (uses the Ollama chat API).' },
   v1chat: { label: 'Vision One Chatbot', providers: PROVIDERS, note: 'Needs tool calling.' },
   aitarget: { label: 'AI Target Range', providers: PROVIDERS, note: 'Needs tool calling.' },
+  aiscanner: { label: 'AI Scanner (TMAS)', providers: ['ollama'], note: 'Scans the models on an Ollama server.' },
 };
 
 function defaults() {
@@ -317,8 +318,15 @@ const CONNECTORS = {
   aiscanner: {
     label: 'AI Scanner', base: svcUrl('aiscanner', 'http://ai-scanner:8000'), uses: ['visionOne'],
     async read() { return request(this.base + '/api/settings'); },
-    desired(r) { return r.v1Key ? { apiKey: r.v1Key, region: r.region.aws } : null; },
-    unconfigured(cur) { return !cur.hasApiKey; },
+    desired(r) {
+      const ep = r.llmFor('aiscanner');
+      const ollama = ep && ep.provider === 'ollama' ? ep.baseUrl.replace(/\/+$/, '') : null;
+      if (!r.v1Key && !ollama) return null;
+      return { ...(r.v1Key ? { apiKey: r.v1Key, region: r.region.aws } : {}), ...(ollama ? { ollamaBaseUrl: ollama } : {}) };
+    },
+    unconfigured(cur, want) {
+      return (want.apiKey && !cur.hasApiKey) || (want.ollamaBaseUrl && cur.ollamaBaseUrl !== want.ollamaBaseUrl);
+    },
     async push(want) { return request(this.base + '/api/settings', { method: 'POST', body: want }); },
   },
   v1chat: {
