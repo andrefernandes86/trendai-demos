@@ -216,7 +216,7 @@ const HOST_ATTACKS = {
     { title: 'Wait, then remove it', root: true, cmd: 'sleep 10; userdel hdbackdoor && echo "removed hdbackdoor (the change to /etc/passwd and /etc/shadow already happened)"' },
   ],
   'log-inspection': [
-    { title: 'Five failed SSH logins then a success', root: true, cmd: 'for i in 1 2 3 4 5; do logger -p auth.info -t "sshd[4242]" "Failed password for root from 203.0.113.7 port 51322 ssh2"; done; logger -p auth.info -t "sshd[4242]" "Accepted password for root from 203.0.113.7 port 51322 ssh2"; sleep 2; echo "--- entries from 203.0.113.7 now in the auth log:"; (grep -h "203.0.113.7" /var/log/auth.log /var/log/secure 2>/dev/null || journalctl -t "sshd[4242]" --no-pager 2>/dev/null | grep 203.0.113.7) | tail -n 6 | cut -c1-170' },
+    { title: 'Five failed SSH logins then a success', root: true, cmd: 'for i in 1 2 3 4 5; do logger -p auth.info -t "sshd[424$i]" "Failed password for root from 203.0.113.7 port 5132$i ssh2"; done; logger -p auth.info -t "sshd[4246]" "Accepted password for root from 203.0.113.7 port 51326 ssh2"; sleep 2; echo "--- entries from 203.0.113.7 now in the auth log:"; (grep -h "203.0.113.7" /var/log/auth.log /var/log/secure 2>/dev/null || journalctl --no-pager -n 200 2>/dev/null | grep 203.0.113.7) | tail -n 6 | cut -c1-170' },
   ],
 };
 
