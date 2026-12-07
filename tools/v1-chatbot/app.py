@@ -572,6 +572,8 @@ async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: lis
                     mcp_tools = auto_narrow_tools(user_msg, mcp_tools)
                 openai_tools = mcp_tools_to_openai(mcp_tools)
 
+                seen_calls: set[str] = set()
+                name_counts: dict[str, int] = {}
                 for _ in range(MAX_TOOL_ROUNDS):
                     completion = await llm_chat_completion(messages, openai_tools)
                     choices = completion.get("choices") or []
@@ -581,6 +583,18 @@ async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: lis
                     tool_calls = choice.get("tool_calls") or []
 
                     if tool_calls:
+                        # Small models often re-request a call they already made, burning the
+                        # rounds. Once a round is all repeats (or one tool has run 3 times),
+                        # stop gathering and answer from what we have.
+                        sigs = [((tc.get("function") or {}).get("name", "") + "|" +
+                                 ((tc.get("function") or {}).get("arguments") or "{}")) for tc in tool_calls]
+                        names = [(tc.get("function") or {}).get("name", "") for tc in tool_calls]
+                        if tool_call_log and (all(sg in seen_calls for sg in sigs)
+                                              or any(name_counts.get(n, 0) >= 3 for n in names)):
+                            break
+                        seen_calls.update(sigs)
+                        for n in names:
+                            name_counts[n] = name_counts.get(n, 0) + 1
                         messages.append(choice)
                     else:
                         raw_content = choice.get("content") or ""
@@ -672,18 +686,22 @@ async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: lis
     if tool_call_log:
         digest = "\n\n".join(f"[{t['name']}]\n{t['result'][:1500]}" for t in tool_call_log[-6:])
         final_msgs = [
-            {"role": "system", "content": "You are a Trend Vision One analyst. Answer only from the data provided. Be concise and specific."},
+            {"role": "system", "content": "You are a Trend Vision One analyst. Answer only from the data provided. Be concise and "
+                                          "specific. In list results, totalCount is the total number of matching records; count "
+                                          "and items are only the first page returned. Ignore results that are errors."},
             {"role": "user", "content": f"Question: {user_msg}\n\nVision One data already retrieved:\n{digest}\n\n"
                                         "Answer the question now from this data. Do not ask to call tools."},
         ]
-        try:
-            completion = await llm_chat_completion(final_msgs, [])
-            text = (((completion.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
-            if text and "<tool_call>" not in text.lower():
-                CHAT_HISTORY.append({"role": "assistant", "content": text})
-                return {"reply": text, "toolCalls": tool_call_log, "grounded": True}
-        except HTTPException:
-            pass
+        for attempt in range(2):  # one retry: thinking models occasionally return empty content
+            try:
+                completion = await llm_chat_completion(final_msgs, [])
+                text = (((completion.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+                if text and "<tool_call>" not in text.lower():
+                    CHAT_HISTORY.append({"role": "assistant", "content": text})
+                    return {"reply": text, "toolCalls": tool_call_log, "grounded": True}
+                print(f"[agent] final answer attempt {attempt + 1}: empty or tool-call text", flush=True)
+            except HTTPException as e:
+                print(f"[agent] final answer attempt {attempt + 1} failed: {e.detail}", flush=True)
 
     fallback = (
         "I made several Vision One tool calls but didn't reach a final answer within the step limit. "
