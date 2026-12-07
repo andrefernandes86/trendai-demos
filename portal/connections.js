@@ -33,7 +33,10 @@ const FS_REGIONS = ['us-east-1', 'eu-central-1', 'eu-west-2', 'ca-central-1', 'a
   'ap-southeast-2', 'ap-south-1', 'me-central-1', 'af-south-1', 'ap-southeast-3'];
 const AI_GUARD_PATH = '/beta/aiSecurity/guard';
 const PROVIDERS = ['ollama', 'vllm', 'openai'];
-const BUNDLED_OLLAMA = 'http://ollama:11434';
+// Address of the Ollama container older versions bundled; endpoints still
+// pointing at it are removed when a workspace's connections are loaded.
+const LEGACY_BUNDLED = 'http://ollama:11434';
+const PROVIDER_LABEL = { ollama: 'Ollama', vllm: 'vLLM', openai: 'OpenAI-compatible' };
 
 /** Internal service URL, overridable with PLATFORM_URL_<ID> (e.g. PLATFORM_URL_AITARGET) for non-compose setups. */
 function svcUrl(id, fallback) { return process.env['PLATFORM_URL_' + id.toUpperCase()] || fallback; }
@@ -47,9 +50,10 @@ const LLM_TOOLS = {
 };
 
 function defaults() {
-  const endpoints = [{ id: 'bundled-ollama', name: 'Bundled Ollama', provider: 'ollama', baseUrl: BUNDLED_OLLAMA,
-    model: process.env.OLLAMA_MODEL || 'gemma2:2b', apiKey: '' }];
-  let defaultId = 'bundled-ollama';
+  // No built-in LLM: a workspace starts with none until one is added, unless
+  // the platform admin pre-configures an external server (PLATFORM_LLM_URL).
+  const endpoints = [];
+  let defaultId = '';
   if (process.env.PLATFORM_LLM_URL) {
     endpoints.unshift({ id: 'external', name: 'External LLM', provider: process.env.PLATFORM_LLM_PROVIDER || 'vllm',
       baseUrl: process.env.PLATFORM_LLM_URL, model: process.env.PLATFORM_LLM_MODEL || '', apiKey: '' });
@@ -102,7 +106,7 @@ class ConnectionStore {
       const decipher = crypto.createDecipheriv('aes-256-gcm', this.key, Buffer.from(raw.iv, 'base64'));
       decipher.setAuthTag(Buffer.from(raw.tag, 'base64'));
       const plain = Buffer.concat([decipher.update(Buffer.from(raw.data, 'base64')), decipher.final()]).toString('utf8');
-      return merge(defaults(), JSON.parse(plain));
+      return normalizeLlm(merge(defaults(), JSON.parse(plain)));
     } catch (e) {
       if (fs.existsSync(this.file)) console.error(`[connections] could not decrypt ${this.file}: ${e.message} — starting empty`);
       return defaults();
@@ -184,11 +188,10 @@ function applyUpdate(d, p) {
           setKey(ep, e);
           return ep;
         });
-        if (!d.llm.endpoints.length) d.llm.endpoints = defaults().llm.endpoints;
       }
       const ids = d.llm.endpoints.map((e) => e.id);
       if (p.llm.defaultId && ids.includes(p.llm.defaultId)) d.llm.defaultId = p.llm.defaultId;
-      if (!ids.includes(d.llm.defaultId)) d.llm.defaultId = ids[0];
+      if (!ids.includes(d.llm.defaultId)) d.llm.defaultId = ids[0] || '';
       if (p.llm.assignments) {
         for (const [tool, ep] of Object.entries(p.llm.assignments)) {
           if (!LLM_TOOLS[tool]) continue;
@@ -210,7 +213,25 @@ function applyUpdate(d, p) {
       if (pi.mcpReadOnly != null) di.mcpReadOnly = !!pi.mcpReadOnly;
     }
   }
+  normalizeLlm(d);
   d.updatedAt = new Date().toISOString();
+  return d;
+}
+
+/** Drop endpoints that point at the old bundled Ollama and give leftover
+ *  "Bundled Ollama" names an honest one; keep ids so assignments still work. */
+function normalizeLlm(d) {
+  const llm = d.llm || (d.llm = { endpoints: [], defaultId: '', assignments: {} });
+  llm.endpoints = (llm.endpoints || []).filter((e) => (e.baseUrl || '').replace(/\/+$/, '') !== LEGACY_BUNDLED);
+  for (const e of llm.endpoints) {
+    if (/bundled/i.test(e.name || '')) {
+      let host = e.baseUrl; try { host = new URL(e.baseUrl).host; } catch (_) { /* keep raw */ }
+      e.name = `${PROVIDER_LABEL[e.provider] || 'LLM'} · ${host}`;
+    }
+  }
+  const ids = llm.endpoints.map((e) => e.id);
+  if (!ids.includes(llm.defaultId)) llm.defaultId = ids[0] || '';
+  for (const [tool, ep] of Object.entries(llm.assignments || {})) if (!ids.includes(ep)) delete llm.assignments[tool];
   return d;
 }
 
@@ -337,9 +358,8 @@ const CONNECTORS = {
     },
     desired(r, d) {
       const ep = r.llmFor('v1chat');
-      const llm = !ep ? null : (ep.baseUrl === BUNDLED_OLLAMA
-        ? { targetType: 'ollama', endpointUrl: '', apiKey: '', model: ep.model }
-        : { targetType: 'openai', endpointUrl: openaiBase(ep), apiKey: ep.apiKey || '', model: ep.model });
+      // Every server (Ollama included) is reached through its OpenAI-compatible API.
+      const llm = !ep ? null : { targetType: 'openai', endpointUrl: openaiBase(ep), apiKey: ep.apiKey || '', model: ep.model };
       if (!r.v1Key && !llm) return null;
       return { v1: r.v1Key ? { apiKey: r.v1Key, region: r.regionId, readonly: d.demoInfra.mcpReadOnly !== false } : null, llm };
     },
@@ -480,4 +500,4 @@ async function testConnection(store, kind, endpointId) {
 }
 
 module.exports = { ConnectionStore, Syncer, testConnection, request, svcUrl, CONNECTORS, REGIONS,
-  defaults, merge, resolve, applyUpdate, maskData };
+  defaults, merge, resolve, applyUpdate, maskData, normalizeLlm };

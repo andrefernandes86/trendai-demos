@@ -222,22 +222,9 @@
     <div class="card">
       <h2>Model Endpoint <span class="unit" style="color:var(--muted);font-weight:400">(OpenAI tool-calling required)</span></h2>
       <div class="sub">The assistant needs a model that supports function/tool calling.</div>
-      <div class="target-opt" id="optOllama" onclick="setTargetType('ollama')">
-        <input type="radio" name="targetType" value="ollama" checked/> Local Ollama (bundled)
-      </div>
-      <div class="target-opt" id="optOpenai" onclick="setTargetType('openai')">
-        <input type="radio" name="targetType" value="openai"/> OpenAI-compliant endpoint
-      </div>
+      <div class="hint">Set in Holodeck Connections and applied here automatically: any Ollama, vLLM or OpenAI-compatible endpoint with tool calling.</div>
 
-      <div id="ollamaFields">
-        <div class="field">
-          <label>Model</label>
-          <select id="ollamaModel"></select>
-        </div>
-        <div class="hint">Smaller models (≤3B) may not reliably use tools — prefer llama3.1/llama3.2 8B+ or qwen2.5 if available.</div>
-      </div>
-
-      <div id="openaiFields" style="display:none">
+      <div id="openaiFields">
         <div class="field">
           <label>Endpoint URL</label>
           <input type="text" id="openaiUrl" placeholder="http://host:8000/v1"/>
@@ -300,7 +287,7 @@
 </div>
 
 <script>
-let llmTargetType = 'ollama';
+let llmTargetType = 'openai';
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -352,23 +339,8 @@ async function clearV1Key() {
   document.getElementById('toolsList').innerHTML = '';
 }
 
-function setTargetType(t) {
-  llmTargetType = t;
-  document.getElementById('optOllama').classList.toggle('active', t === 'ollama');
-  document.getElementById('optOpenai').classList.toggle('active', t === 'openai');
-  document.getElementById('ollamaFields').style.display = t === 'ollama' ? 'block' : 'none';
-  document.getElementById('openaiFields').style.display = t === 'openai' ? 'block' : 'none';
-  document.querySelector(`input[name=targetType][value=${t}]`).checked = true;
-}
-
-async function loadOllamaModels() {
-  try {
-    const res = await fetch('/api/llm/local-models');
-    const d = await res.json();
-    const sel = document.getElementById('ollamaModel');
-    sel.innerHTML = (d.models || []).map(m => `<option value="${esc(m.name)}">${esc(m.name)} (${esc(m.parameter_size)})</option>`).join('');
-  } catch (_) {}
-}
+// Every LLM is reached through its OpenAI-compatible API (no bundled server).
+function setTargetType() { llmTargetType = 'openai'; }
 
 async function listTargetModels() {
   const url = document.getElementById('openaiUrl').value;
@@ -390,13 +362,11 @@ async function loadLlmSettings() {
   const d = await res.json();
   setTargetType(d.targetType);
   document.getElementById('openaiUrl').value = d.endpointUrl || '';
-  document.getElementById('llmStatus').textContent = d.targetType === 'ollama'
-    ? `Local Ollama · model: ${d.model || '(default)'}`
-    : (d.endpointUrl ? `${d.endpointUrl} · model: ${d.model || '(none selected)'}` : 'Not configured.');
+  document.getElementById('llmStatus').textContent = d.endpointUrl ? `${d.endpointUrl} · model: ${d.model || '(none selected)'}` : 'Not configured: add an LLM endpoint in Holodeck Connections.';
 }
 
 async function saveLlmSettings() {
-  const model = llmTargetType === 'ollama' ? document.getElementById('ollamaModel').value : document.getElementById('openaiModel').value;
+  const model = document.getElementById('openaiModel').value;
   const body = {
     targetType: llmTargetType,
     endpointUrl: document.getElementById('openaiUrl').value,
@@ -563,7 +533,6 @@ async function resetChat() {
 (async function init() {
   await loadV1Settings();
   await loadLlmSettings();
-  await loadOllamaModels();
   loadTools();
 })();
 </script>

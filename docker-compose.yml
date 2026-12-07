@@ -56,7 +56,6 @@ services:
       PLATFORM_LLM_URL: ${PLATFORM_LLM_URL:-}
       PLATFORM_LLM_PROVIDER: ${PLATFORM_LLM_PROVIDER:-vllm}
       PLATFORM_LLM_MODEL: ${PLATFORM_LLM_MODEL:-}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-gemma2:2b}
       # Shown in the side menu and on Services & health.
       PLATFORM_HOST_LABEL: ${PLATFORM_HOST_LABEL:-}
       COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
@@ -121,49 +120,7 @@ services:
     container_name: trendai-app-sec
     environment:
       EXT_PORT: "8000"
-      # Pre-point the chatbot at the bundled Ollama container so the demo works
-      # out of the box (the presenter still enters the Vision One API keys).
-      OLLAMA_BASE_URL: http://ollama:11434
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-gemma2:2b}
-    depends_on:
-      ollama:
-        condition: service_started
-        required: false   # Ollama is optional (profile local-llm); an external LLM is set in Connections
-    restart: unless-stopped
-
-  # --- Ollama LLM (CPU) — internal only -----------------------------------
-  # Shared by the AI Guard chatbot (OLLAMA_MODEL) and the AI Scanner tool,
-  # which needs several models spanning ~1B-4B parameters to choose from
-  # (OLLAMA_EXTRA_MODELS). Pulled once into the ollama_data volume. Keep-alive
-  # is kept modest (10m) since this host has limited free RAM (~3GB) shared
-  # across several containers plus a real endpoint agent — a short idle
-  # unload avoids multiple models piling up resident at once. AI Scanner
-  # additionally requests its own short keep_alive per call.
-  ollama:
-    image: ollama/ollama:latest
-    container_name: trendai-ollama
-    # Only started with the local-llm profile (COMPOSE_PROFILES=local-llm in
-    # .env). Hosts that use an external vLLM/Ollama leave it off.
-    profiles: ["local-llm"]
-    environment:
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-gemma2:2b}
-      OLLAMA_EXTRA_MODELS: "${OLLAMA_EXTRA_MODELS:-llama3.2:1b phi3:mini qwen2.5:3b}"
-      OLLAMA_KEEP_ALIVE: "10m"
-    entrypoint:
-      - /bin/sh
-      - -c
-      - |
-        ollama serve &
-        until ollama list >/dev/null 2>&1; do sleep 1; done
-        echo "Pulling $${OLLAMA_MODEL}…"
-        ollama pull "$${OLLAMA_MODEL}" || true
-        for m in $${OLLAMA_EXTRA_MODELS}; do
-          echo "Pulling $$m…"
-          ollama pull "$$m" || true
-        done
-        wait
-    volumes:
-      - ollama_data:/root/.ollama
+      # The LLM server and model come from Holodeck Connections (pushed at runtime).
     restart: unless-stopped
 
   # --- Agentic SIEM Sizing Calculator (nginx SPA) — internal only ---------
@@ -188,16 +145,13 @@ services:
     restart: unless-stopped
 
   # --- AI Scanner (FastAPI) — internal only -------------------------------
-  # Original adversarial-testing engine against local Ollama models —
+  # Original adversarial-testing engine against the Ollama models on the
+  # LLM server set in Connections —
   # see tools/ai-scanner/app.py for the full design rationale.
   ai-scanner:
     build:
       context: ./tools/ai-scanner
     container_name: trendai-ai-scanner
-    depends_on:
-      ollama:
-        condition: service_started
-        required: false   # Ollama is optional (profile local-llm); an external LLM is set in Connections
     restart: unless-stopped
 
   # --- Vision One Chatbot (FastAPI + the real trendai-vision-one-mcp-server
@@ -206,18 +160,14 @@ services:
     build:
       context: ./tools/v1-chatbot
     container_name: trendai-v1-chatbot
-    depends_on:
-      ollama:
-        condition: service_started
-        required: false   # Ollama is optional (profile local-llm); an external LLM is set in Connections
     restart: unless-stopped
 
   # --- AI Target Range (FastAPI) -----------------------------------------
   # Deliberately vulnerable AI apps (Northbridge Bank + Meridian Health) for
   # AI red-team testing. :8000 = control panel, proxied by the portal at
   # /aitarget (login required). :8090 = the PUBLIC target, no login, published
-  # on the host for the red-team tool. LLM: bundled Ollama by default; point
-  # AI_TARGET_LLM_URL at a vLLM / larger Ollama server for better results.
+  # on the host for the red-team tool. The LLM (Ollama, vLLM or OpenAI-
+  # compatible) is set in Holodeck Connections and pushed at runtime.
   ai-target:
     build:
       context: ./tools/ai-target
@@ -228,7 +178,7 @@ services:
     # on a lab network, add a ports mapping for 8090 (lab only, never public).
     environment:
       LLM_PROVIDER: ${AI_TARGET_LLM_PROVIDER:-ollama}
-      LLM_BASE_URL: ${AI_TARGET_LLM_URL:-http://ollama:11434}
+      LLM_BASE_URL: ${AI_TARGET_LLM_URL:-}
       LLM_MODEL: ${AI_TARGET_MODEL:-qwen2.5:3b}
       LLM_API_KEY: ${AI_TARGET_LLM_API_KEY:-}
       PUBLIC_BASE_URL: ${AI_TARGET_PUBLIC_URL:-}
@@ -238,10 +188,6 @@ services:
       V1_AI_GUARD_REGION: ${V1_AI_GUARD_REGION:-us}
       V1FS_API_KEY: ${V1FS_API_KEY:-}
       V1FS_REGION: ${V1FS_REGION:-us-east-1}
-    depends_on:
-      ollama:
-        condition: service_started
-        required: false   # Ollama is optional (profile local-llm); an external LLM is set in Connections
     restart: unless-stopped
 
   # --- Vulnerable API (Flask) — deliberately insecure, internal only ------
@@ -294,4 +240,3 @@ volumes:
   v1fs_data:
   smish_data:
   smish_ssl:
-  ollama_data:

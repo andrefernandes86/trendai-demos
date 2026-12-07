@@ -13,7 +13,7 @@ Architecture (mirrors the AI Scanner tool):
     memory only, never written to disk or returned to the client in
     plaintext:
       1. A Trend Vision One API key + region + read-only toggle.
-      2. An LLM endpoint (the bundled local Ollama, or any external
+      2. An LLM endpoint (any Ollama, vLLM or other
          OpenAI-compatible endpoint) that must support tool/function calling.
   - On every chat turn, the backend spawns `v1-mcp-server` as a subprocess,
     speaks MCP over its stdio, asks it for its live tool list, converts that
@@ -45,7 +45,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 APP_DIR = Path(__file__).parent
-OLLAMA_BASE = os.environ.get("OLLAMA_BASE_URL", "http://ollama:11434").rstrip("/")
+OLLAMA_BASE = os.environ.get("OLLAMA_BASE_URL", "").rstrip("/")
 V1_MCP_BIN = "/usr/local/bin/v1-mcp-server"
 REGIONS = ["us", "eu", "au", "jp", "sg", "in", "mea"]
 MAX_TOOL_ROUNDS = 6
@@ -61,7 +61,7 @@ V1_SETTINGS: dict = {"api_key": "", "region": "us", "readonly": True}
 # can push the question out of a small context window. Off by default: the
 # keyword match can pick the wrong tools; the final answer is instead written
 # from a compact digest (see run_agent_turn). Turn on for very small contexts.
-LLM_SETTINGS: dict = {"targetType": "ollama", "endpointUrl": "", "apiKey": "", "model": "", "narrowTools": False, "disableThinking": True}
+LLM_SETTINGS: dict = {"targetType": "openai", "endpointUrl": "", "apiKey": "", "model": "", "narrowTools": False, "disableThinking": True}
 
 
 def mask_key(key: str) -> str:
@@ -171,6 +171,8 @@ def normalize_openai_base(url: str) -> str:
 
 
 def ollama_list_models() -> list[dict]:
+    if not OLLAMA_BASE:
+        raise HTTPException(400, "No local Ollama: the LLM endpoint is set in Holodeck Connections.")
     try:
         with urllib.request.urlopen(f"{OLLAMA_BASE}/api/tags", timeout=10) as resp:
             data = json.load(resp)
@@ -189,7 +191,7 @@ def ollama_list_models() -> list[dict]:
 
 @app.get("/api/llm/local-models")
 def api_local_models():
-    # No bundled Ollama is normal when an external LLM is configured: report it,
+    # There is no local Ollama by default (the LLM comes from Connections): report it,
     # don't fail the page load with a 502.
     try:
         return {"models": ollama_list_models()}
@@ -463,7 +465,7 @@ def extract_raw_tool_calls(text: str) -> list[dict]:
     return calls
 
 
-# Small/local models (the bundled Ollama default) can't reliably pick the
+# Small/local models can't reliably pick the
 # right tool out of the full ~60-tool catalog even with the category
 # checkboxes left at "all" — verified directly: llama3.2:1b hallucinates
 # fake API calls with 60 tools in context, but calls the right tool

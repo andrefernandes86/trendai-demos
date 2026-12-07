@@ -16,7 +16,7 @@
 
 const db = require('./db');
 const secrets = require('./secrets');
-const { defaults, merge, applyUpdate, maskData } = require('./connections');
+const { defaults, merge, applyUpdate, maskData, normalizeLlm } = require('./connections');
 
 const KEY_SOURCE = 'platform secret · encrypted in database';
 
@@ -34,7 +34,7 @@ class TenantConnectionStore {
       if (r.rowCount && r.rows[0].enc) {
         const plain = secrets.dec(r.rows[0].enc);
         if (plain) {
-          try { this.data = merge(defaults(), JSON.parse(plain)); } catch (_) { this.data = defaults(); }
+          try { this.data = normalizeLlm(merge(defaults(), JSON.parse(plain))); } catch (_) { this.data = defaults(); }
         }
       }
     });

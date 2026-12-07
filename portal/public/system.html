@@ -59,7 +59,7 @@
       const { esc, api } = TA;
       if (!(await TA.boot())) return;
       const $ = (id) => document.getElementById(id);
-      const PROFILES = [['core', 'Portal and every tool', true], ['local-llm', 'Bundled Ollama on this host', false]];
+      const PROFILES = [['core', 'Portal and every tool', true], ['attack-sim', 'Struts target and network replay', false]];
 
       async function load() {
         $('refresh').disabled = true;

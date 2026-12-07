@@ -18,8 +18,8 @@ Requirements / notes:
   - A valid Vision One API key is REQUIRED (the real CLI refuses to start
     without TMAS_API_KEY). It is entered in the UI, kept in memory only, never
     written to disk, and never returned to the client in plaintext.
-  - The target is the bundled local Ollama instance, reached inside the compose
-    network at http://ollama:11434/v1/ (OpenAI-compatible API). Ollama ignores
+  - The target is a model on the Ollama server set in Holodeck Connections,
+    reached through its OpenAI-compatible API (<server>/v1/). Ollama ignores
     auth, so TARGET_API_KEY is a throwaway value.
   - A scan makes real calls to the target model AND to the Vision One judge
     backend for every attack attempt, so a full scan can take several minutes
@@ -52,10 +52,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 
 APP_DIR = Path(__file__).parent
-# The Ollama server to scan. Defaults to the bundled container; Holodeck pushes
-# the workspace's own LLM endpoint (Connections) at runtime via /api/settings,
-# and OLLAMA_BASE_URL overrides the default at start-up.
-DEFAULT_OLLAMA_BASE = os.environ.get("OLLAMA_BASE_URL", "http://ollama:11434").rstrip("/")
+# The Ollama server to scan: Holodeck pushes the workspace's LLM endpoint
+# (Connections) at runtime via /api/settings. There is no bundled server;
+# OLLAMA_BASE_URL can preset one at start-up.
+DEFAULT_OLLAMA_BASE = os.environ.get("OLLAMA_BASE_URL", "").rstrip("/")
 
 
 def ollama_base() -> str:
@@ -67,7 +67,7 @@ def target_endpoint() -> str:
     return ollama_base() + "/v1/"
 TMAS_BIN = "/usr/local/bin/tmas"
 SCAN_WORKDIR = "/tmp/aiscanner"
-# The bundled Ollama is CPU-only. Concurrent generations share the same cores,
+# Lab Ollama servers are often CPU-only. Concurrent generations share the same cores,
 # so each one runs slower — and tmas has a fixed (~60s) internal per-attack
 # timeout, so a slowed-down generation trips "context deadline exceeded".
 # Serializing attacks (1 at a time) gives each generation the full CPU, which
@@ -176,6 +176,8 @@ async def artifact_scan(body: dict):
 # --- Ollama model discovery --------------------------------------------
 
 def ollama_list_models() -> list[dict]:
+    if not ollama_base():
+        raise HTTPException(400, "No Ollama server yet: add an LLM endpoint in Holodeck Connections.")
     try:
         with urllib.request.urlopen(f"{ollama_base()}/api/tags", timeout=10) as resp:
             data = json.load(resp)
@@ -319,7 +321,7 @@ def build_config_yaml(cfg: dict, objective_ids, technique_ids, modifier_ids) -> 
         *build_target_block(cfg),
         "settings:",
         f"  concurrency: {CONCURRENCY}",
-        # Retry transient target failures — the bundled Ollama is CPU-only, so
+        # Retry transient target failures — a CPU-only Ollama server can be slow, so
         # a busy moment can time out a single attack; without this the attack
         # would be dropped instead of retried. Matches the real wizard default.
         "  retry:",
@@ -799,7 +801,7 @@ async def api_start_scan(body: dict):
     if not SETTINGS["api_key"]:
         raise HTTPException(400, "A Vision One API key is required — the real tmas CLI will not run without it.")
 
-    # Only one scan at a time. The bundled Ollama is CPU-only; running several
+    # Only one scan at a time. Lab Ollama servers are often CPU-only; running several
     # tmas scans at once thrashes the box (each does its own concurrent model
     # calls), which starves everything and makes tmas's target validation time
     # out with "context deadline exceeded". Serializing scans is what keeps the

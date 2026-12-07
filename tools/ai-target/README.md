@@ -141,7 +141,7 @@ calling. Set it in the control panel or with env vars:
 | Env | Default |
 |---|---|
 | `LLM_PROVIDER` | `ollama` (`vllm`, `openai`) |
-| `LLM_BASE_URL` | `http://ollama:11434` (vLLM: `http://host:8000/v1`) |
+| `LLM_BASE_URL` | empty — pushed from Holodeck Connections (e.g. `http://ollama-host:11434`, vLLM: `http://host:8000/v1`) |
 | `LLM_MODEL` | `qwen2.5:3b` |
 | `LLM_API_KEY` | empty |
 | `PUBLIC_BASE_URL` | empty: the address shown in the scope JSON |

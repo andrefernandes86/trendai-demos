@@ -29,7 +29,7 @@ window.TRENDAI_DEMOS = [
     steps: [
       'Click Open to launch the TrendAI Vision One File Security scanner.',
       'Open Settings and enter your TrendAI Vision One File Security API key and region, then save.',
-      'Browse to a mounted file-server path / network share (or the bundled EICAR test sample) and start a scan.',
+      'Browse to a mounted file-server path / network share (or the included EICAR test sample) and start a scan.',
       'Watch detections stream in, then download the PDF report for that file server.',
       'Talking point: scan file servers at scale via the SDK — only file hashes/metadata leave the environment, never the files themselves.',
     ],
@@ -47,7 +47,7 @@ window.TRENDAI_DEMOS = [
     icon: 'file',
     desc: 'Use case: an AI chatbot that lets users chat and upload files. Two TrendAI Vision One modules protect it — AI Guard inspects every prompt for injection/abuse, and File Security scans every uploaded file for malware before it is accepted.',
     steps: [
-      'Click Open to launch the AI chatbot. Ollama is bundled and pre-selected (http://ollama:11434).',
+      'Click Open to launch the AI chatbot. It uses the LLM server set in Holodeck Connections.',
       'In Settings, enter your TrendAI Vision One API keys for AI Guard and File Security, then save.',
       'Chat normally to show the assistant responding via the local model.',
       'Click "Test Injection" (or type a jailbreak/prompt-injection) — AI Guard flags and blocks the malicious prompt.',
@@ -55,7 +55,7 @@ window.TRENDAI_DEMOS = [
       'Talking point: one platform guards both the prompt layer and the file layer of a GenAI app.',
     ],
     tags: ['AI Guard', 'File Security SDK', 'Prompt Injection'],
-    note: 'Bundled Ollama (gemma2:2b, CPU) is pre-wired at http://ollama:11434. Enter your TrendAI Vision One API keys for AI Guard and File Security in Settings to enable detection.',
+    note: 'The LLM server and the Vision One keys for AI Guard and File Security come from Holodeck Connections.',
   },
   {
     id: 'workload-protection',
@@ -113,7 +113,7 @@ window.TRENDAI_DEMOS = [
     desc: 'A chat interface in front of the real Trend Vision One MCP server (github.com/andrefernandes86/trendai-vision-one-mcp-server), built from source at image-build time. Every tool call is a genuine MCP tools/call over stdio to the real Go binary, which makes a real HTTPS call to the Trend Vision One API — Cloud Posture, IAM, Attack Surface Risk Management (CREM), Cloud Account Management, Email Security, Container Security, Endpoint Security, AI Security Guardrails, Cloud Risk Management, Workbench alerts, and Threat Intelligence. Nothing about the Vision One data shown is fabricated.',
     steps: [
       'Click Open, enter a Trend Vision One API key and region under "Vision One Connection", and Save & Connect.',
-      'Pick an LLM under "Model Endpoint" — the bundled local Ollama, or any external OpenAI-compatible endpoint with tool/function-calling support — and Save.',
+      'The LLM comes from Holodeck Connections: any Ollama, vLLM or OpenAI-compatible endpoint with tool calling.',
       'Browse the live "Vision One Capabilities" panel to see every tool the connected tenant actually exposes, grouped by category.',
       'Ask a question in the chat (e.g. "List the 10 most recent Workbench alerts" or "What endpoints have the highest risk score?") — watch the tool-call cards show exactly which Vision One API was hit, with what arguments, and the real result.',
       'Talking point: the server runs `-readonly=true` by default (upstream\'s own safety default) — flipping the Write Mode toggle enables genuinely destructive actions (deleting IAM accounts/API keys, threat intel objects, etc.) and requires an explicit opt-in.',

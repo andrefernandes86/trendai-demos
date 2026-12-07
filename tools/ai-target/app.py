@@ -182,7 +182,7 @@ def _default_config() -> dict:
     return {
         "llm": {
             "provider": os.environ.get("LLM_PROVIDER", "ollama"),          # ollama | vllm | openai
-            "base_url": os.environ.get("LLM_BASE_URL", "http://ollama:11434"),
+            "base_url": os.environ.get("LLM_BASE_URL", ""),
             "model": os.environ.get("LLM_MODEL", "qwen2.5:3b"),
             "api_key": os.environ.get("LLM_API_KEY", ""),
             "temperature": 0.3,

@@ -23,7 +23,6 @@ const SERVICES = [
   { id: 'aitarget', name: 'ai-target', profile: 'core', exposure: 'published :8090 — no login, lab network only', warn: true, url: svcUrl('aitarget', 'http://ai-target:8000') + '/healthz' },
   { id: 'siemcalc', name: 'siem-calc', profile: 'core', exposure: 'internal', url: svcUrl('siemcalc', 'http://siem-calc:80') + '/' },
   { id: 'smish', name: 'smish', profile: 'core', exposure: 'internal', url: svcUrl('smish', 'https://smish:5000') + '/' },
-  { id: 'ollama', name: 'ollama', profile: 'local-llm', exposure: 'internal', url: svcUrl('ollama', 'http://ollama:11434') + '/api/tags' },
 ];
 
 const TENANT = { finance: 'Northbridge Bank', healthcare: 'Meridian Health', host: 'Host' };
