@@ -1,7 +1,7 @@
 {
   "name": "trendai-demo-portal",
   "version": "1.5.0",
-  "description": "TrendAI Demo Platform portal — auth gate + demo shortcut hub",
+  "description": "Holodeck — multi-tenant security demos & tooling platform",
   "main": "server.js",
   "type": "commonjs",
   "scripts": {

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Industry · TrendAI Demo Center</title>
+  <title>Industry · Holodeck</title>
   <link rel="icon" href="/logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" />
@@ -11,7 +11,7 @@
 </head>
 <body data-page="industry">
   <div class="shell">
-    <aside class="side" id="side" aria-label="Demo Center navigation"></aside>
+    <aside class="side" id="side" aria-label="Holodeck navigation"></aside>
     <main class="main" id="main"></main>
   </div>
 
@@ -27,10 +27,10 @@
       const C = window.TRENDAI_CENTER;
       const solName = (s) => (C.SOLUTIONS.find((x) => x.id === s) || {}).name || s;
       const main = document.getElementById('main');
-      if (!i) { main.innerHTML = '<div class="empty">Unknown industry. <a href="/">Back to the Demo Center</a></div>'; return; }
+      if (!i) { main.innerHTML = '<div class="empty">Unknown industry. <a href="/">Back to the Holodeck</a></div>'; return; }
 
       main.innerHTML = `
-        <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Demo Center</a> / ${esc(i.name)}</nav>
+        <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Holodeck</a> / ${esc(i.name)}</nav>
         <header class="section" style="gap:14px;max-width:860px">
           <div style="display:flex;align-items:center;gap:14px">
             <span style="width:48px;height:48px;border-radius:12px;background:${i.color}1f;color:${i.color};display:flex;align-items:center;justify-content:center">${indIcon(i.icon, 24)}</span>

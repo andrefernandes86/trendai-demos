@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Database layer for the multi-tenant Demo Center (modelled on QubitDefense).
+ * Database layer for the multi-tenant Holodeck (modelled on QubitDefense).
  *
  * Three isolation layers:
  *   1. Credential — the session carries the user; the current workspace is a

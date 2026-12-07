@@ -1,4 +1,4 @@
-/* TrendAI Demo Center — guided-first flow helpers.
+/* Holodeck — guided-first flow helpers.
  * Load after /center.js and /demos.js. No sidebar; pages build their own top bar.
  */
 (function () {
@@ -164,7 +164,7 @@
       mid = '<div class="spacer"></div>';
     }
     return `<header class="topbar">
-      <a class="brand" href="/"><span class="brand-mark">AI</span><span style="display:flex;flex-direction:column;line-height:1.1"><span class="brand-name">TrendAI</span><span class="brand-sub">Vision One · Demo Center</span></span></a>
+      <a class="brand" href="/"><span class="brand-mark">HD</span><span style="display:flex;flex-direction:column;line-height:1.1"><span class="brand-name">Holodeck</span><span class="brand-sub">Security demos and tooling</span></span></a>
       ${mid}
       <div class="right">${right || `<a class="quiet" href="${exitHref}">Exit</a>`}</div>
     </header>`;

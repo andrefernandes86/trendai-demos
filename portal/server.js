@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * TrendAI Demo Platform — portal backend (multi-tenant).
+ * Holodeck — portal backend (multi-tenant).
  *
  * Sign-in is GitHub OAuth only (auth.js); the first person to sign in becomes
  * the platform owner, everyone else gets a workspace that stays `pending` until
@@ -262,7 +262,7 @@ async function start() {
   const s = db.status();
   console.log(`[db] RLS ${s.rlsActive ? 'ACTIVE (forced)' : 'INACTIVE'} — ${s.reason || 'ok'}`);
   app.listen(PORT, () => {
-    console.log(`TrendAI Demo portal listening on :${PORT}`);
+    console.log(`Holodeck portal listening on :${PORT}`);
     // Re-push the most recently active workspace's keys after a tool restarts.
     setInterval(() => syncer.syncAll('interval').catch(() => {}), SYNC_INTERVAL_MS);
   });

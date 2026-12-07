@@ -1,4 +1,4 @@
-/* TrendAI Demo Platform — shell runtime shared by every portal page.
+/* Holodeck — shell runtime shared by every portal page.
  *
  * <body data-page="home|activity|connections|system|tool"> with
  *   <div class="shell"><aside class="side" id="side"></aside><main class="main">…</main></div>
@@ -80,7 +80,7 @@
     }).join('');
     const exp = session.expiresAt ? Math.max(0, Math.round((session.expiresAt - Date.now()) / 3600000)) : null;
     side.innerHTML = `
-      <a class="brand" href="/"><span class="brand-mark">AI</span><span style="min-width:0"><span class="brand-name">TrendAI <span>Demo Platform</span></span><span class="brand-host">${esc(host)}</span></span></a>
+      <a class="brand" href="/"><span class="brand-mark">HD</span><span style="min-width:0"><span class="brand-name"><span>Holodeck</span></span><span class="brand-host">${esc(host)}</span></span></a>
       <label class="side-search">${icon('search')}<input type="search" id="navSearch" aria-label="Search tools and settings" placeholder="Search"><span class="kbd">⌘K</span></label>
       <div class="nav-group"><span class="nav-label">Workspace</span>
         ${navItem('/', 'home', 'Home', page === 'home')}
@@ -116,7 +116,7 @@
     if (!document.querySelector('.mobile-bar')) {
       const bar = document.createElement('div');
       bar.className = 'mobile-bar';
-      bar.innerHTML = `<a class="brand" href="/"><span class="brand-mark">AI</span><span class="brand-name">TrendAI <span>Demo Platform</span></span></a><button class="icon-btn" type="button" aria-label="Menu" aria-expanded="false">${icon('menu')}</button>`;
+      bar.innerHTML = `<a class="brand" href="/"><span class="brand-mark">HD</span><span class="brand-name"><span>Holodeck</span></span></a><button class="icon-btn" type="button" aria-label="Menu" aria-expanded="false">${icon('menu')}</button>`;
       side.parentNode.insertBefore(bar, side);
       bar.querySelector('button').onclick = (ev) => { const open = side.classList.toggle('open'); ev.currentTarget.setAttribute('aria-expanded', String(open)); };
     }
@@ -140,7 +140,7 @@
     return session;
   }
 
-  // ---- Demo Center navigation (industries / solutions / stories) ----
+  // ---- Holodeck navigation (industries / solutions / stories) ----
   const IND_ICON = {
     bank: '<path d="M3 10 12 4l9 6"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20h18"/>',
     heart: '<path d="M12 21s-7-4.4-9.3-9A5.3 5.3 0 0 1 12 6.6 5.3 5.3 0 0 1 21.3 12C19 16.6 12 21 12 21z"/>',
@@ -164,7 +164,7 @@
     const sol = C.SOLUTIONS.map((s) => link(`/solutions#${s.id}`, `<span class="grow">${esc(s.name)}</span>`,
       active.type === 'solutions' && active.id === s.id)).join('');
     side.innerHTML = `
-      <a class="brand" href="/"><span class="brand-mark">AI</span><span style="min-width:0"><span class="brand-name">TrendAI <span>Demo Center</span></span><span class="brand-host">${esc(host)}</span></span></a>
+      <a class="brand" href="/"><span class="brand-mark">HD</span><span style="min-width:0"><span class="brand-name"><span>Holodeck</span></span><span class="brand-host">${esc(host)}</span></span></a>
       <label class="side-search">${icon('search')}<input type="search" id="navSearch" aria-label="Search stories, industries and tools" placeholder="Search"></label>
       <div class="nav-group">
         ${link('/', `${icon('home')}<span class="grow">Home</span>`, active.type === 'home')}
@@ -188,7 +188,7 @@
     if (!document.querySelector('.mobile-bar')) {
       const bar = document.createElement('div');
       bar.className = 'mobile-bar';
-      bar.innerHTML = `<a class="brand" href="/"><span class="brand-mark">AI</span><span class="brand-name">TrendAI <span>Demo Center</span></span></a><button class="icon-btn" type="button" aria-label="Menu">${icon('menu')}</button>`;
+      bar.innerHTML = `<a class="brand" href="/"><span class="brand-mark">HD</span><span class="brand-name"><span>Holodeck</span></span></a><button class="icon-btn" type="button" aria-label="Menu">${icon('menu')}</button>`;
       side.parentNode.insertBefore(bar, side);
       bar.querySelector('button').onclick = () => side.classList.toggle('open');
     }

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Tool · TrendAI Demo Platform</title>
+  <title>Tool · Holodeck</title>
   <link rel="icon" href="/logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" />
@@ -40,7 +40,7 @@
       if (!d) { frame.hidden = true; document.getElementById('notFound').hidden = false; return; }
 
       const USE = { visionOne: 'Vision One', aiGuard: 'AI Guard', fileSecurity: 'File Security', llm: 'LLM', 'llm-per-scan': 'LLM · per scan' };
-      document.title = `${d.short || d.title} · TrendAI Demo Platform`;
+      document.title = `${d.short || d.title} · Holodeck`;
       document.getElementById('toolTitle').textContent = d.short || d.title;
       document.getElementById('toolIcon').innerHTML = icon(d.icon, 16);
       document.getElementById('crumbCat').textContent = d.category || 'Tools';

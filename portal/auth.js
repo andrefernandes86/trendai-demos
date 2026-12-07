@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Authentication for the multi-tenant Demo Center.
+ * Authentication for the multi-tenant Holodeck.
  *
  * Sign-in is GitHub OAuth only (modelled on QubitDefense / Vantyr): no local
  * passwords. The first person to sign in becomes the platform owner and their
@@ -65,7 +65,7 @@ async function configured() { const c = await githubCreds(); return !!(c.clientI
 /** GitHub App manifest for one-click creation (POST to github.com/settings/apps/new). */
 function buildManifest(baseUrl) {
   return {
-    name: 'TrendAI Demo Center',
+    name: 'SecNerd Holodeck',
     url: baseUrl,
     redirect_url: baseUrl + '/auth/github/setup/callback',
     callback_urls: [baseUrl + '/auth/github/callback'],
