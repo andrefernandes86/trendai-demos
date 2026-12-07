@@ -2,10 +2,11 @@ FROM node:20-alpine
 WORKDIR /app
 
 # Install deps first for better layer caching
-COPY package.json ./
+COPY package.json package-lock.json* ./
 RUN npm install --omit=dev
 
-COPY server.js connections.js platform.js ./
+# All portal modules (server + auth/tenancy/db/secrets/connections/platform).
+COPY *.js ./
 COPY public ./public
 
 ENV PORTAL_PORT=3000
