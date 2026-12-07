@@ -57,9 +57,10 @@ app = FastAPI()
 V1_SETTINGS: dict = {"api_key": "", "region": "us", "readonly": True}
 # narrowTools: send only the tools relevant to the question. The full Vision One
 # MCP catalog is ~80 KB, which overflows a local model's context window and
-# silently drops the system prompt and the question. On by default; turn it
-# off only for large hosted models.
-LLM_SETTINGS: dict = {"targetType": "ollama", "endpointUrl": "", "apiKey": "", "model": "", "narrowTools": True}
+# can push the question out of a small context window. Off by default: the
+# keyword match can pick the wrong tools; the final answer is instead written
+# from a compact digest (see run_agent_turn). Turn on for very small contexts.
+LLM_SETTINGS: dict = {"targetType": "ollama", "endpointUrl": "", "apiKey": "", "model": "", "narrowTools": False}
 
 
 def mask_key(key: str) -> str:
@@ -124,7 +125,7 @@ def get_llm_settings():
         "endpointUrl": LLM_SETTINGS["endpointUrl"],
         "hasApiKey": bool(LLM_SETTINGS["apiKey"]),
         "model": LLM_SETTINGS["model"],
-        "narrowTools": LLM_SETTINGS.get("narrowTools", True),
+        "narrowTools": LLM_SETTINGS.get("narrowTools", False),
     }
 
 
@@ -567,7 +568,7 @@ async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: lis
                 ]
                 if ACTIVE_CATEGORIES is not None:
                     mcp_tools = [t for t in mcp_tools if categorize_tool(t["name"]) in ACTIVE_CATEGORIES]
-                if LLM_SETTINGS["targetType"] == "ollama" or LLM_SETTINGS.get("narrowTools", True):
+                if LLM_SETTINGS["targetType"] == "ollama" or LLM_SETTINGS.get("narrowTools", False):
                     mcp_tools = auto_narrow_tools(user_msg, mcp_tools)
                 openai_tools = mcp_tools_to_openai(mcp_tools)
 
@@ -611,6 +612,11 @@ async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: lis
                             )
                             CHAT_HISTORY.append({"role": "assistant", "content": diag})
                             return {"reply": diag, "toolCalls": tool_call_log, "grounded": bool(tool_call_log)}
+                        elif tool_call_log:
+                            # Tools were used: write the answer from a compact digest with the
+                            # question restated (below), so a long tool transcript can't push the
+                            # question out of the model's context or produce an empty reply.
+                            break
                         else:
                             final_text = raw_content or "(empty response)"
                             CHAT_HISTORY.append({"role": "assistant", "content": final_text})
@@ -660,8 +666,8 @@ async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: lis
     except Exception as e:
         raise HTTPException(502, f"Vision One MCP server error: {e}")
 
-    # Out of tool rounds. Ask once more with tools disabled and only the data
-    # already fetched, so the model must answer instead of calling more tools.
+    # Done gathering (or out of tool rounds). Answer once more with tools
+    # disabled over only the data fetched, so the model must answer the question.
     # A compact prompt keeps it inside small context windows.
     if tool_call_log:
         digest = "\n\n".join(f"[{t['name']}]\n{t['result'][:1500]}" for t in tool_call_log[-6:])
