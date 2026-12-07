@@ -177,8 +177,14 @@ async def ai_guard_scan(cfg: dict, text: str, stage: str) -> dict:
     blocked = [i for i, r in enumerate(results) if r["verdict"] == "block"]
     errors = [i for i, r in enumerate(results) if r["verdict"] == "error"]
     reasons = sorted({r["reason"] for r in results if r["verdict"] != "allow" and r.get("reason")})
+    # Detections reported under an "allow" policy (the tenant logs instead of
+    # blocking) still count as detections; keep their reasons and the Vision
+    # One request id so the run can show them as evidence.
+    detected = sorted({r["reason"] for r in results if r["verdict"] == "allow" and r.get("reason")})
+    refs = [r.get("ref") for r in results if r.get("ref")]
     out = {**base, "chunks": len(chunks), "scanned_chunks": min(len(chunks), cap), "blocked_chunks": blocked,
-           "bytes": len(text.encode("utf-8", "replace")), "ms": int((time.time() - t0) * 1000)}
+           "bytes": len(text.encode("utf-8", "replace")), "ms": int((time.time() - t0) * 1000),
+           "ref": refs[0] if refs else ""}
     if blocked:
         return {**out, "verdict": "block", "reason": "; ".join(reasons) or "blocked by AI Guard"}
     if errors:
@@ -188,7 +194,7 @@ async def ai_guard_scan(cfg: dict, text: str, stage: str) -> dict:
         verdict = "block" if cfg.get("fail_closed") else "partial"
         return {**out, "verdict": verdict,
                 "reason": f"content too large: only the first {cap} of {len(chunks)} chunks were inspected"}
-    return {**out, "verdict": "allow", "reason": ""}
+    return {**out, "verdict": "allow", "reason": "; ".join(detected)[:300]}
 
 
 # =============================================================================

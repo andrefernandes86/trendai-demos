@@ -80,8 +80,9 @@
           <div class="step s-${esc(st.status)} k-${esc(st.kind)}">
             <div class="rail"><div class="node">${st.status === 'running' ? '<span class="light run"></span>' : icon(KIND_ICON[st.kind] || 'check')}</div><div class="conn"></div></div>
             <div class="b"><div class="ttl">${esc(st.title)}<span class="tag2">${esc(KIND_TAG[st.kind] || st.kind)} · ${time(st.at)}${st.ms != null ? ' · ' + st.ms + 'ms' : ''}</span></div>
-              ${st.detail ? `<div class="ds">${esc(st.detail)}</div>` : ''}
-              ${st.code ? `<div class="code-blk">${esc(st.code)}</div>` : ''}</div>
+              ${st.detail ? `<div class="ds"${st.kind === 'verdict' ? ' style="white-space:pre-line"' : ''}>${esc(st.detail)}</div>` : ''}
+              ${st.code ? `<div class="code-blk">${esc(st.code)}</div>` : ''}
+              ${(st.tx || []).map((t) => `<div class="tx"><div class="tx-h">sent</div><pre class="tx-cmd">${esc(t.cmd)}</pre><div class="tx-h">received</div><pre class="tx-out">${esc(t.out)}</pre></div>`).join('')}</div>
           </div>`).join('') || '<div class="empty">Starting…</div>';
 
         const ev = r.evidence || {};

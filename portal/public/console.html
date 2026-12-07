@@ -118,7 +118,7 @@
           const sel = canLab ? `<select class="lab-sel" data-s="${esc(sc.id)}" style="margin-top:6px;padding:4px 8px;font-size:11.5px"><option value="">built-in lab</option>${labs.map((l) => `<option value="${esc(l.id)}">${esc(l.name)} (${esc(l.provider)})</option>`).join('')}</select>` : '';
           const head = sc.group !== group ? `<tr><td colspan="6" style="padding:10px 16px 6px;background:var(--base-900)"><span class="nav-label" style="padding:0">${esc(group = sc.group)}</span></td></tr>` : '';
           return head + `<tr>
-            <td><div class="nm">${esc(sc.name)}</div><div class="meta">${esc(sc.summary)}</div></td>
+            <td><div class="nm">${esc(sc.name)}</div><div class="meta">${esc(sc.summary)}</div><div class="meta" style="color:var(--text-2)">Expected: ${esc(sc.expect)}</div></td>
             <td class="tgt">${esc(sc.target.label)}<br><span style="color:var(--label)">${esc(sc.target.sub)}</span>${sel}</td>
             <td class="tgt">${esc(sc.technique)}<br><span style="color:var(--label)">${esc(sc.product)}</span></td>
             <td>${viaChips(sc.verifyVia)}</td>
