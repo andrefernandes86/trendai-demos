@@ -55,7 +55,11 @@ app = FastAPI()
 # --- Settings (in-memory only) ------------------------------------------
 
 V1_SETTINGS: dict = {"api_key": "", "region": "us", "readonly": True}
-LLM_SETTINGS: dict = {"targetType": "ollama", "endpointUrl": "", "apiKey": "", "model": ""}
+# narrowTools: send only the tools relevant to the question. The full Vision One
+# MCP catalog is ~80 KB, which overflows a local model's context window and
+# silently drops the system prompt and the question. On by default; turn it
+# off only for large hosted models.
+LLM_SETTINGS: dict = {"targetType": "ollama", "endpointUrl": "", "apiKey": "", "model": "", "narrowTools": True}
 
 
 def mask_key(key: str) -> str:
@@ -120,6 +124,7 @@ def get_llm_settings():
         "endpointUrl": LLM_SETTINGS["endpointUrl"],
         "hasApiKey": bool(LLM_SETTINGS["apiKey"]),
         "model": LLM_SETTINGS["model"],
+        "narrowTools": LLM_SETTINGS.get("narrowTools", True),
     }
 
 
@@ -138,6 +143,8 @@ async def save_llm_settings(body: dict):
     if api_key:
         LLM_SETTINGS["apiKey"] = api_key
     LLM_SETTINGS["model"] = str(body.get("model", "")).strip()
+    if "narrowTools" in body:
+        LLM_SETTINGS["narrowTools"] = bool(body["narrowTools"])
     return {"ok": True, **get_llm_settings()}
 
 
@@ -560,7 +567,7 @@ async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: lis
                 ]
                 if ACTIVE_CATEGORIES is not None:
                     mcp_tools = [t for t in mcp_tools if categorize_tool(t["name"]) in ACTIVE_CATEGORIES]
-                if LLM_SETTINGS["targetType"] == "ollama":
+                if LLM_SETTINGS["targetType"] == "ollama" or LLM_SETTINGS.get("narrowTools", True):
                     mcp_tools = auto_narrow_tools(user_msg, mcp_tools)
                 openai_tools = mcp_tools_to_openai(mcp_tools)
 
@@ -645,7 +652,8 @@ async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: lis
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc.get("id", ""),
-                            "content": result_text[:8000],
+                            # Keep each result small so the question stays inside the context window.
+                            "content": result_text[:3000],
                         })
     except HTTPException:
         raise
