@@ -35,7 +35,7 @@
     const init = { ...opts, headers: { ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...(opts.headers || {}) } };
     if (init.body && typeof init.body !== 'string') init.body = JSON.stringify(init.body);
     const r = await fetch(path, init);
-    if (r.status === 401) { location.href = '/login'; throw new Error('Not signed in'); }
+    if (r.status === 401) { location.href = '/signin'; throw new Error('Not signed in'); }
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || d.detail || `HTTP ${r.status}`);
     return d;
@@ -89,13 +89,15 @@
       ${groups}
       <div class="nav-group"><span class="nav-label">Platform</span>
         ${navItem('/connections', 'plug', 'Connections', page === 'connections')}
+        ${navItem('/workspace', 'plug', 'Account & workspace', page === 'workspace')}
         ${navItem('/system', 'layers', 'Services & health', page === 'system')}
+        ${session.isOwner ? navItem('/trendai', 'shield', 'Service provider', false) : ''}
       </div>
-      <div class="side-foot"><span class="avatar">${esc((session.username || 'a')[0].toUpperCase())}</span>
-        <span style="flex:1;min-width:0;display:flex;flex-direction:column"><span style="font-size:13px;font-weight:600">${esc(session.username || '')}</span><span class="muted" style="font-size:11.5px">${exp == null ? '' : `Session ends in ${exp} h`}</span></span>
+      <div class="side-foot"><span class="avatar">${esc(((session.login || session.username || 'a')[0] || 'a').toUpperCase())}</span>
+        <span style="flex:1;min-width:0;display:flex;flex-direction:column"><span style="font-size:13px;font-weight:600">${esc(session.login || session.username || '')}</span><span class="muted" style="font-size:11.5px">${session.isOwner ? 'Platform owner' : (exp == null ? 'Workspace' : `Session ends in ${exp} h`)}</span></span>
         <button class="icon-btn" id="signOut" type="button" aria-label="Sign out">${icon('logout')}</button></div>`;
 
-    document.getElementById('signOut').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/login'; };
+    document.getElementById('signOut').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/signin'; };
     const search = document.getElementById('navSearch');
     search.addEventListener('input', () => {
       const q = search.value.trim().toLowerCase();
@@ -131,9 +133,9 @@
     let session;
     try {
       session = await (await fetch('/api/session')).json();
-    } catch (_) { location.href = '/login'; return null; }
-    if (!session.authenticated) { location.href = '/login'; return null; }
-    if (session.mustChangePassword) { location.href = '/change-password'; return null; }
+    } catch (_) { location.href = '/signin'; return null; }
+    if (!session.authenticated) { location.href = '/signin'; return null; }
+    if (!session.hasWorkspace) { location.href = '/pending'; return null; }
     renderSide(session);
     return session;
   }
@@ -173,12 +175,14 @@
       <div class="nav-group"><span class="nav-label">Admin</span>
         ${link('/tools', `${icon('layers')}<span class="grow">All tools</span>`, false)}
         ${link('/connections', `${icon('plug')}<span class="grow">Settings</span>`, false)}
+        ${link('/workspace', `${icon('plug')}<span class="grow">Account &amp; workspace</span>`, false)}
         ${link('/system', `${icon('activity')}<span class="grow">Services &amp; health</span>`, false)}
+        ${session.isOwner ? link('/trendai', `${icon('shield')}<span class="grow">Service provider</span>`, false) : ''}
       </div>
-      <div class="side-foot"><span class="avatar">${esc((session.username || 'a')[0].toUpperCase())}</span>
-        <span style="flex:1;min-width:0;display:flex;flex-direction:column"><span style="font-size:13px;font-weight:600">${esc(session.username || '')}</span><span class="muted" style="font-size:11.5px">Demo session</span></span>
+      <div class="side-foot"><span class="avatar">${esc(((session.login || session.username || 'a')[0] || 'a').toUpperCase())}</span>
+        <span style="flex:1;min-width:0;display:flex;flex-direction:column"><span style="font-size:13px;font-weight:600">${esc(session.login || session.username || '')}</span><span class="muted" style="font-size:11.5px">${session.isOwner ? 'Platform owner' : 'Workspace'}</span></span>
         <button class="icon-btn" id="signOut" type="button" aria-label="Sign out">${icon('logout')}</button></div>`;
-    document.getElementById('signOut').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/login'; };
+    document.getElementById('signOut').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/signin'; };
     const search = document.getElementById('navSearch');
     if (search) search.addEventListener('keydown', (e) => { if (e.key === 'Enter' && search.value.trim()) location.href = '/stories?q=' + encodeURIComponent(search.value.trim()); });
     if (!document.querySelector('.mobile-bar')) {
@@ -192,9 +196,9 @@
 
   async function bootCenter(active) {
     let session;
-    try { session = await (await fetch('/api/session')).json(); } catch (_) { location.href = '/login'; return null; }
-    if (!session.authenticated) { location.href = '/login'; return null; }
-    if (session.mustChangePassword) { location.href = '/change-password'; return null; }
+    try { session = await (await fetch('/api/session')).json(); } catch (_) { location.href = '/signin'; return null; }
+    if (!session.authenticated) { location.href = '/signin'; return null; }
+    if (!session.hasWorkspace) { location.href = '/pending'; return null; }
     renderCenterNav(session, active || { type: 'home' });
     return session;
   }

@@ -119,24 +119,31 @@ class ConnectionStore {
   }
 
   /** Browser-safe view: keys replaced by {set, hint}. */
-  masked() {
-    const d = JSON.parse(JSON.stringify(this.data));
-    const m = (o) => { const k = o.apiKey || ''; delete o.apiKey; o.apiKeySet = !!k; o.apiKeyHint = k ? '••••' + k.slice(-4) : ''; };
-    m(d.visionOne); m(d.aiGuard); m(d.fileSecurity);
-    d.llm.endpoints.forEach(m);
-    const tok = (o, k) => { const v = o[k] || ''; delete o[k]; o[k + 'Set'] = !!v; o[k + 'Hint'] = v ? '••••' + v.slice(-4) : ''; };
-    tok(d.demoInfra, 'k8sToken'); tok(d.demoInfra, 'cloudStorageToken');
-    const r = resolve(this.data);
-    d.effective = { aiGuardUrl: r.agUrl, aiGuardKeyFrom: this.data.aiGuard.apiKey ? 'own' : (r.agKey ? 'visionOne' : 'none'),
-      fileSecurityKeyFrom: this.data.fileSecurity.apiKey ? 'own' : (r.fsKey ? 'visionOne' : 'none') };
-    d.meta = { regions: Object.fromEntries(Object.entries(REGIONS).map(([k, v]) => [k, { label: v.label, api: v.api }])),
-      fsRegions: FS_REGIONS, providers: PROVIDERS, llmTools: LLM_TOOLS, keySource: this.keySource };
-    return d;
-  }
+  masked() { return maskData(this.data, this.keySource); }
 
   /** Apply a partial update from the UI. Blank key fields keep the stored key; clear=true removes it. */
-  update(p) {
-    const d = this.data;
+  update(p) { applyUpdate(this.data, p); this.save(); }
+}
+
+/** Browser-safe view of a connections object: keys replaced by {set, hint}. */
+function maskData(data, keySource) {
+  const d = JSON.parse(JSON.stringify(data));
+  const m = (o) => { const k = o.apiKey || ''; delete o.apiKey; o.apiKeySet = !!k; o.apiKeyHint = k ? '••••' + k.slice(-4) : ''; };
+  m(d.visionOne); m(d.aiGuard); m(d.fileSecurity);
+  d.llm.endpoints.forEach(m);
+  const tok = (o, k) => { const v = o[k] || ''; delete o[k]; o[k + 'Set'] = !!v; o[k + 'Hint'] = v ? '••••' + v.slice(-4) : ''; };
+  tok(d.demoInfra, 'k8sToken'); tok(d.demoInfra, 'cloudStorageToken');
+  const r = resolve(data);
+  d.effective = { aiGuardUrl: r.agUrl, aiGuardKeyFrom: data.aiGuard.apiKey ? 'own' : (r.agKey ? 'visionOne' : 'none'),
+    fileSecurityKeyFrom: data.fileSecurity.apiKey ? 'own' : (r.fsKey ? 'visionOne' : 'none') };
+  d.meta = { regions: Object.fromEntries(Object.entries(REGIONS).map(([k, v]) => [k, { label: v.label, api: v.api }])),
+    fsRegions: FS_REGIONS, providers: PROVIDERS, llmTools: LLM_TOOLS, keySource: keySource };
+  return d;
+}
+
+/** Apply a partial update onto a connections object in place (pure; caller persists). */
+function applyUpdate(d, p) {
+  {
     const setKey = (target, src) => {
       if (!src) return;
       if (src.clearKey) target.apiKey = '';
@@ -201,9 +208,9 @@ class ConnectionStore {
       }
       if (pi.mcpReadOnly != null) di.mcpReadOnly = !!pi.mcpReadOnly;
     }
-    d.updatedAt = new Date().toISOString();
-    this.save();
   }
+  d.updatedAt = new Date().toISOString();
+  return d;
 }
 
 function clamp(n, lo, hi) { return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : lo; }
@@ -365,17 +372,30 @@ const CONNECTORS = {
 
 class Syncer {
   constructor(store, log) {
-    this.store = store;
+    this.store = store;          // may be null in multi-tenant mode
     this.log = log;
     this.state = {}; // tool -> {status, message, at, fp}
     this.running = false;
+    this.lastStore = null;       // last tenant store pushed (for interval re-push)
+    this.lastTenantId = null;
   }
 
-  async syncAll(reason = 'interval') {
+  /**
+   * Push one store's resolved config to every shared tool. `store` overrides the
+   * constructor store (multi-tenant: the current workspace's connections). The
+   * shared tool containers hold a single global config, so this is last-writer-
+   * wins across workspaces by design (the "current-workspace keys to shared
+   * tools" model). The pushed store is remembered so the interval re-pushes it
+   * after a tool restarts and loses its in-memory keys.
+   */
+  async syncAll(reason = 'interval', store = null) {
+    const src = store || this.lastStore || this.store;
+    if (!src) return this.state; // nothing has been configured yet this boot
+    if (store) { this.lastStore = store; this.lastTenantId = store.tenantId || null; }
     if (this.running) return this.state;
     this.running = true;
     try {
-      const d = this.store.data;
+      const d = src.data;
       const r = resolve(d);
       await Promise.all(Object.entries(CONNECTORS).map(async ([id, c]) => {
         const prev = this.state[id] || {};
@@ -451,4 +471,5 @@ async function testConnection(store, kind, endpointId) {
   return { ok: false, message: 'Unknown connection' };
 }
 
-module.exports = { ConnectionStore, Syncer, testConnection, request, svcUrl, CONNECTORS, REGIONS };
+module.exports = { ConnectionStore, Syncer, testConnection, request, svcUrl, CONNECTORS, REGIONS,
+  defaults, merge, resolve, applyUpdate, maskData };

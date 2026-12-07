@@ -154,6 +154,13 @@ async function getSession(tok) {
   if (!r.rowCount) return null;
   const s = r.rows[0];
   if (new Date(s.expires_at) < new Date() || s.user_status !== 'active') { await db.q('DELETE FROM session WHERE token=$1', [tok]); return null; }
+  // Lazily bind a workspace that has since become active (e.g. a pending user
+  // just got approved) so their existing session leaves the pending screen
+  // without needing to sign in again.
+  if (!s.workspace_id) {
+    const wsId = await pickWorkspace(s.user_id);
+    if (wsId) { await db.q('UPDATE session SET workspace_id=$1 WHERE token=$2', [wsId, tok]); s.workspace_id = wsId; }
+  }
   return s;
 }
 
@@ -163,7 +170,11 @@ async function destroySession(tok) { if (tok) await db.q('DELETE FROM session WH
 function mount(app, jsonParser) {
   const c = cfg();
 
-  app.get('/api/auth/config', async (_req, res) => res.json({ github: await configured(), devLogin: c.devLogin }));
+  app.get('/api/auth/config', async (_req, res) => {
+    const gh = await configured();
+    const ownerExists = (await db.q('SELECT 1 FROM platform_owner LIMIT 1')).rowCount > 0;
+    res.json({ github: gh, devLogin: c.devLogin, ownerExists, needsSetup: !gh && !ownerExists });
+  });
 
   app.get('/auth/github', async (req, res) => {
     const creds = await githubCreds();

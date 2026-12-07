@@ -6,7 +6,7 @@
 # Only the portal is published on the host (8088). Every demo is reached
 # THROUGH the portal, which reverse-proxies it behind the login:
 #
-#   http://<host>:8088/          login gate (default admin / admin)
+#   http://<host>:8088/          GitHub sign-in (first user = platform owner)
 #   http://<host>:8088/v1fs      V1 File Security Scanner   (auth required)
 #   http://<host>:8088/appsec    AI Guard & File Security   (auth required)
 #   http://<host>:8088/smish     Smish Detector             (auth required)
@@ -38,9 +38,20 @@ services:
     environment:
       PORTAL_PORT: "3000"
       PORTAL_DATA_DIR: /data
-      # Encrypts Connections (API keys) at rest. Unset = a random key kept in
-      # the portal_data volume. Set it to keep the key out of the volume.
+      # Encrypts per-workspace secrets (Vision One keys, GitHub App secret) at
+      # rest. Unset = a random key kept in the portal_data volume. Set it to
+      # keep the key out of the volume (REQUIRED to survive a volume wipe).
       PLATFORM_SECRET: ${PLATFORM_SECRET:-}
+      # --- Multi-tenant database (Postgres, forced row-level security) -------
+      # ADMIN connection (superuser) is used once at startup to create the
+      # schema, policies and the app login role; the app then runs as the
+      # NOBYPASSRLS role in DATABASE_URL for every request.
+      DATABASE_ADMIN_URL: postgresql://postgres:${POSTGRES_PASSWORD:-trendai-pg}@postgres:5432/${POSTGRES_DB:-trendai}
+      DATABASE_URL: postgresql://trendai_app:${APP_DB_PASSWORD:-trendai-app-pg}@postgres:5432/${POSTGRES_DB:-trendai}
+      # Public URL — used to build the GitHub OAuth callback + App manifest.
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      # Set to 1 only for local testing to auto-approve every new workspace.
+      AUTO_APPROVE_WORKSPACES: ${AUTO_APPROVE_WORKSPACES:-}
       # Optional: seed an external LLM endpoint as the default in Connections.
       PLATFORM_LLM_URL: ${PLATFORM_LLM_URL:-}
       PLATFORM_LLM_PROVIDER: ${PLATFORM_LLM_PROVIDER:-vllm}
@@ -53,15 +64,44 @@ services:
     volumes:
       - portal_data:/data
     depends_on:
-      - v1fs-scanner
-      - app-sec
-      - smish
-      - siem-calc
-      - workload-protection
-      - ai-scanner
-      - v1-chatbot
-      - ai-target
-      - vuln-api
+      postgres:
+        condition: service_healthy
+      v1fs-scanner:
+        condition: service_started
+      app-sec:
+        condition: service_started
+      smish:
+        condition: service_started
+      siem-calc:
+        condition: service_started
+      workload-protection:
+        condition: service_started
+      ai-scanner:
+        condition: service_started
+      v1-chatbot:
+        condition: service_started
+      ai-target:
+        condition: service_started
+      vuln-api:
+        condition: service_started
+    restart: unless-stopped
+
+  # --- Postgres (multi-tenant store, forced row-level security) -----------
+  # Holds users, workspaces, sessions, and each workspace's encrypted Vision
+  # One keys / LLM endpoints. Not published on the host — internal only.
+  postgres:
+    image: postgres:16-alpine
+    container_name: trendai-postgres
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-trendai-pg}
+      POSTGRES_DB: ${POSTGRES_DB:-trendai}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ${POSTGRES_DB:-trendai}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     restart: unless-stopped
 
   # --- V1 File Security Scanner (Go) — internal only ----------------------
@@ -250,6 +290,7 @@ services:
 
 volumes:
   portal_data:
+  pg_data:
   v1fs_data:
   smish_data:
   smish_ssl:

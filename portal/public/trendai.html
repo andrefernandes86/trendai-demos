@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Service provider · TrendAI Demo Center</title>
+  <link rel="icon" href="/logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" />
+  <link rel="stylesheet" href="/ui/light.css" />
+  <style>
+    .page { max-width: 1040px; margin: 0 auto; padding: 30px 24px 60px; display: flex; flex-direction: column; gap: 22px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; }
+    .stat .k { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+    .stat .v { font-size: 22px; font-weight: 800; margin-top: 6px; letter-spacing: -0.01em; }
+    .stat .sub { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+    .ok { color: var(--ok); } .bad { color: var(--red); }
+    table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+    th, td { text-align: left; padding: 12px 14px; font-size: 13.5px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); background: var(--surface-3); }
+    tr:last-child td { border-bottom: 0; }
+    .badge { font-size: 11.5px; padding: 3px 9px; border-radius: 999px; font-weight: 600; }
+    .badge.active { background: #ecfdf3; color: #15803d; }
+    .badge.pending { background: var(--red-soft); color: var(--red-dark); }
+    .badge.suspended { background: #fef3c7; color: #92400e; }
+    .badge.free { background: var(--surface-2); color: var(--body); }
+    .badge.paid { background: #eef6ff; color: #27415f; }
+    .acts { display: flex; flex-wrap: wrap; gap: 6px; }
+    .mini { font-size: 12px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border-2); background: #fff; cursor: pointer; font: inherit; color: var(--body); }
+    .mini:hover { border-color: var(--red); color: var(--red-dark); }
+    .mini.go { background: var(--red); border-color: var(--red); color: #fff; }
+    .feat { display: inline-flex; gap: 5px; }
+    .ft { font-size: 10.5px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--border); color: var(--muted); }
+    .ft.on { background: #eef6ff; border-color: var(--blue-border); color: var(--blue-ink); }
+    .gh { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    h2.sec { font-size: 15px; margin: 8px 0 0; }
+    .muted2 { color: var(--muted); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <a class="brand" href="/"><span class="brand-mark">AI</span><span style="display:flex;flex-direction:column;line-height:1.1"><span class="brand-name">TrendAI</span><span class="brand-sub">Service provider panel</span></span></a>
+      <div class="spacer"></div>
+      <div class="right"><a class="quiet" href="/">Back to demos</a></div>
+    </header>
+    <main class="page" id="page" hidden>
+      <div>
+        <h1 style="font-size:24px">Service provider</h1>
+        <p class="muted2" style="margin-top:6px">Approve workspaces, manage tiers and features, and check tenant isolation.</p>
+      </div>
+      <div class="cards" id="cards"></div>
+
+      <div>
+        <h2 class="sec">GitHub sign-in</h2>
+        <div class="stat" style="margin-top:10px"><div class="gh" id="gh"></div></div>
+      </div>
+
+      <div>
+        <h2 class="sec">Workspaces (tenants)</h2>
+        <div id="tenants" style="margin-top:10px"></div>
+      </div>
+    </main>
+  </div>
+  <script src="/ui/guided.js"></script>
+  <script>
+    const E = TG.esc, api = TG.api;
+    async function load() {
+      const s = await TG.guard(); if (!s) return;
+      if (!s.isOwner) { location.href = '/'; return; }
+      const d = await api('/api/platform/overview');
+      const t = d.tenants || [];
+      const pending = t.filter((x) => x.status === 'pending').length;
+      const active = t.filter((x) => x.status === 'active').length;
+      const rls = d.rls || {};
+      document.getElementById('cards').innerHTML = [
+        ['Workspaces', t.length, `${active} active · ${pending} pending`],
+        ['Pending approval', pending, pending ? 'needs your review' : 'all clear'],
+        ['Row-level security', rls.rlsActive ? 'FORCED' : 'OFF', rls.rlsActive ? `${rls.tenantTables} isolated tables` : E(rls.reason || ''), rls.rlsActive ? 'ok' : 'bad'],
+        ['GitHub App', d.github && d.github.configured ? 'Configured' : 'Not set', d.github && d.github.name ? E(d.github.name) : 'sign-in unavailable', (d.github && d.github.configured) ? 'ok' : 'bad'],
+      ].map(([k, v, sub, tone]) => `<div class="stat"><div class="k">${E(k)}</div><div class="v ${tone === 'ok' ? 'ok' : tone === 'bad' ? 'bad' : ''}">${E(v)}</div><div class="sub">${sub}</div></div>`).join('');
+
+      const g = d.github || {};
+      document.getElementById('gh').innerHTML = g.configured
+        ? `<span class="badge active">Configured</span><span class="muted2">App <strong>${E(g.name || g.slug || '')}</strong> handles sign-in.</span><a class="mini" href="/trendai/github/manifest">Recreate app</a>`
+        : `<span class="badge pending">Not configured</span><span class="muted2">Create the GitHub App to enable sign-in.</span><a class="mini go" href="/trendai/github/manifest">Create the GitHub App</a>`;
+
+      const feat = (f) => ['aws', 'proxmox', 'runner'].map((k) => `<span class="ft ${f && f[k] ? 'on' : ''}">${k}</span>`).join('');
+      const rows = t.map((x) => `<tr>
+        <td><strong>${E(x.name)}</strong><div class="muted2">@${E(x.owner_login || '')} · ${x.members} member(s)</div></td>
+        <td><span class="badge ${E(x.status)}">${E(x.status)}</span></td>
+        <td><span class="badge ${E(x.tier)}">${E(x.tier)}</span></td>
+        <td><span class="feat">${feat(x.features)}</span></td>
+        <td><div class="acts">
+          ${x.status === 'pending' ? `<button class="mini go" data-id="${E(x.id)}" data-a="approve">Approve</button>` : ''}
+          ${x.status === 'active' ? `<button class="mini" data-id="${E(x.id)}" data-a="suspend">Suspend</button>` : ''}
+          ${x.status === 'suspended' ? `<button class="mini go" data-id="${E(x.id)}" data-a="activate">Reactivate</button>` : ''}
+          <button class="mini" data-id="${E(x.id)}" data-a="tier" data-v="${x.tier === 'paid' ? 'free' : 'paid'}">Make ${x.tier === 'paid' ? 'free' : 'paid'}</button>
+        </div></td>
+      </tr>`).join('');
+      document.getElementById('tenants').innerHTML = `<table><thead><tr><th>Workspace</th><th>Status</th><th>Tier</th><th>Features</th><th>Actions</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted2">No workspaces yet.</td></tr>'}</tbody></table>`;
+
+      document.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', async () => {
+        const id = b.getAttribute('data-id'), a = b.getAttribute('data-a'), v = b.getAttribute('data-v');
+        b.disabled = true;
+        try {
+          const body = a === 'tier' ? { tier: v } : {};
+          await api(`/api/platform/tenant/${encodeURIComponent(id)}/${a}`, { method: 'POST', body });
+          await load();
+        } catch (e) { alert(e.message); b.disabled = false; }
+      }));
+      document.getElementById('page').hidden = false;
+    }
+    load().catch((e) => { document.getElementById('page').hidden = false; document.getElementById('tenants').innerHTML = `<div class="muted2">${E(e.message)}</div>`; });
+  </script>
+</body>
+</html>

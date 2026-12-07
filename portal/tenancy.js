@@ -20,6 +20,17 @@ async function attach(req, _res, next) {
 function requireAuth(req, res, next) { if (!req.auth) return res.status(401).json({ error: 'Not signed in' }); next(); }
 function requireOwner(req, res, next) { if (!req.auth) return res.status(401).json({ error: 'Not signed in' }); if (!req.auth.is_owner) return res.status(403).json({ error: 'Platform owner only' }); next(); }
 
+// First-run setup (creating the GitHub App) is open until a platform owner
+// exists — otherwise nobody could ever sign in. Once an owner exists it is
+// owner-only, like the rest of the platform panel.
+async function requireOwnerOrSetup(req, res, next) {
+  if (req.auth && req.auth.is_owner) return next();
+  const hasOwner = (await db.q('SELECT 1 FROM platform_owner LIMIT 1')).rowCount > 0;
+  if (!hasOwner) return next();
+  if (!req.auth) return res.status(401).send('Sign-in is already set up. Please sign in.');
+  return res.status(403).send('Platform owner only');
+}
+
 async function requireWorkspace(req, res, next) {
   if (!req.auth) return res.status(401).json({ error: 'Not signed in' });
   if (!req.auth.workspace_id) {
@@ -83,7 +94,7 @@ function mount(app, jsonParser, audit) {
   // ---- GitHub App one-click creation (platform owner) ----
   // Renders a self-submitting form that POSTs an app manifest to GitHub; GitHub
   // creates the app under the owner's account and redirects back with ?code.
-  app.get('/trendai/github/manifest', requireOwner, async (req, res) => {
+  app.get('/trendai/github/manifest', requireOwnerOrSetup, async (req, res) => {
     const state = auth.token(16);
     await db.q('INSERT INTO oauth_state(state, redirect) VALUES($1,$2)', [state, '/trendai']);
     const manifest = auth.buildManifest(auth.baseUrlFor(req));
@@ -98,16 +109,19 @@ function mount(app, jsonParser, audit) {
       <script>document.getElementById('f').submit();</script></body></html>`);
   });
 
-  app.get('/auth/github/setup/callback', requireOwner, async (req, res) => {
+  app.get('/auth/github/setup/callback', requireOwnerOrSetup, async (req, res) => {
     const { code, state } = req.query;
-    if (!code || !state) return res.redirect('/trendai?github=missing');
+    const back = (req.auth && req.auth.is_owner) ? '/trendai' : '/signin';
+    if (!code || !state) return res.redirect(back + '?github=missing');
     const st = await db.q('DELETE FROM oauth_state WHERE state=$1 RETURNING redirect', [state]);
-    if (!st.rowCount) return res.redirect('/trendai?github=state');
+    if (!st.rowCount) return res.redirect(back + '?github=state');
     const conv = await auth.httpsJson('POST', `https://api.github.com/app-manifests/${encodeURIComponent(code)}/conversions`, {});
-    if (!conv.json || !conv.json.client_id) return res.redirect('/trendai?github=convert');
+    if (!conv.json || !conv.json.client_id) return res.redirect(back + '?github=convert');
     await auth.storeGithubApp(conv.json);
-    await db.q('INSERT INTO platform_audit(actor, action, detail) VALUES($1,$2,$3)', [req.auth.login, 'github-app:created', conv.json.slug || '']);
-    res.redirect('/trendai?github=ok');
+    await db.q('INSERT INTO platform_audit(actor, action, detail) VALUES($1,$2,$3)', [req.auth ? req.auth.login : 'setup', 'github-app:created', conv.json.slug || '']);
+    // First run: the app now exists but nobody is signed in yet — send them to
+    // sign in (the first sign-in becomes the platform owner).
+    res.redirect(back + '?github=ok');
   });
 
   // ---- service-provider (platform owner) panel ----
