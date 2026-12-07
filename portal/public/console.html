@@ -71,7 +71,15 @@
       const tick = () => { document.getElementById('clock').textContent = new Date().toISOString().slice(11, 19) + 'Z'; };
       tick(); setInterval(tick, 1000);
 
-      let labs = [];
+      let labs = []; let labHosts = [];
+      // Target picker: the built-in lab, your lab hosts (over SSH) and deployed labs.
+      function targetSelect(cls, key, withDeployments, id) {
+        if (!labHosts.length && !(withDeployments && labs.length)) return '';
+        return `<select ${id ? `id="${id}"` : `class="${cls}" data-s="${esc(key)}"`} style="margin-top:6px;padding:4px 8px;font-size:11.5px"><option value="">built-in lab</option>`
+          + labHosts.map((h) => `<option value="host:${esc(h.id)}">${esc(h.name)} · ${esc(h.address)}${(h.facts || {}).agent === 'running' ? ' · agent' : ''}</option>`).join('')
+          + (withDeployments ? labs.map((l) => `<option value="dep:${esc(l.id)}">${esc(l.name)} (${esc(l.provider)})</option>`).join('') : '') + '</select>';
+      }
+      const targetBody = (sel) => !sel || !sel.value ? {} : sel.value.startsWith('host:') ? { labHostId: sel.value.slice(5) } : { deploymentId: sel.value.slice(4) };
       async function loadHeader() {
         const [me, conn] = await Promise.all([api('/api/me'), api('/api/connections').catch(() => null)]);
         const cur = (me.workspaces || []).find((w) => w.current);
@@ -114,13 +122,13 @@
       }
 
       async function loadScenarios() {
-        const [d, deps] = await Promise.all([api('/api/attacks/scenarios'), api('/api/labs/deployments').catch(() => ({ deployments: [] }))]);
+        const [d, deps, lh] = await Promise.all([api('/api/attacks/scenarios'), api('/api/labs/deployments').catch(() => ({ deployments: [] })), api('/api/labhosts').catch(() => ({ hosts: [] }))]);
         labs = deps.deployments.filter((x) => x.status === 'ready');
+        labHosts = lh.hosts.filter((h) => h.status === 'reachable');
         const viaChips = (v) => v.map((x) => `<span class="via">${icon(x === 'MCP' ? 'chat' : x === 'API' ? 'key' : 'shield', 13)}${esc(x)}</span>`).join(' ');
         let group = '';
         document.getElementById('scnBody').innerHTML = d.scenarios.map((sc) => {
-          const canLab = ['struts', 'vulnapi'].includes(sc.target.kind) && labs.length;
-          const sel = canLab ? `<select class="lab-sel" data-s="${esc(sc.id)}" style="margin-top:6px;padding:4px 8px;font-size:11.5px"><option value="">built-in lab</option>${labs.map((l) => `<option value="${esc(l.id)}">${esc(l.name)} (${esc(l.provider)})</option>`).join('')}</select>` : '';
+          const sel = ['struts', 'vulnapi', 'workload'].includes(sc.target.kind) ? targetSelect('lab-sel', sc.id, sc.target.kind !== 'workload') : '';
           const head = sc.group !== group ? `<tr><td colspan="6" style="padding:10px 16px 6px;background:var(--base-900)"><span class="nav-label" style="padding:0">${esc(group = sc.group)}</span></td></tr>` : '';
           return head + `<tr>
             <td><div class="nm">${esc(sc.name)}</div><div class="meta">${esc(sc.summary)}</div><div class="meta" style="color:var(--text-2)">Expected: ${esc(sc.expect)}</div></td>
@@ -134,7 +142,7 @@
           b.disabled = true; b.innerHTML = '<span class="light run"></span> Launching';
           const sel = document.querySelector(`.lab-sel[data-s="${b.dataset.run}"]`);
           try {
-            const r = await api('/api/attacks/run', { method: 'POST', body: { scenario: b.dataset.run, ...(sel && sel.value ? { deploymentId: sel.value } : {}) } });
+            const r = await api('/api/attacks/run', { method: 'POST', body: { scenario: b.dataset.run, ...targetBody(sel) } });
             location.href = '/console/run/' + r.id;
           } catch (e) { TA.toast(e.message); b.disabled = false; b.innerHTML = icon('play', 13) + ' Run'; }
         }));
@@ -163,7 +171,7 @@
       async function loadUnified() {
         const [{ playbooks }, { campaigns }] = await Promise.all([api('/api/campaigns/playbooks'), api('/api/campaigns')]);
         const pb = playbooks[0]; const last = campaigns.find((c) => c.playbook === pb.id);
-        const labSel = labs.length ? `<label class="field" style="max-width:260px">Server stages run on<select id="uniLab"><option value="">built-in lab</option>${labs.map((l) => `<option value="${esc(l.id)}">${esc(l.name)} (${esc(l.provider)})</option>`).join('')}</select></label>` : '';
+        const labSel = (labs.length || labHosts.length) ? `<label class="field" style="max-width:280px">Server stages run on${targetSelect('', 'uni', true, 'uniLab')}</label>` : '';
         document.getElementById('uniH').textContent = `${pb.stages.length} stages · ~3 min`;
         document.getElementById('uniB').innerHTML = `
           <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;justify-content:space-between">
@@ -176,7 +184,7 @@
         document.getElementById('uniRun').onclick = async (e) => {
           e.currentTarget.disabled = true;
           const sel = document.getElementById('uniLab');
-          try { const r = await api('/api/campaigns/run', { method: 'POST', body: { playbook: pb.id, ...(sel && sel.value ? { deploymentId: sel.value } : {}) } }); location.href = '/console/campaign/' + r.id; }
+          try { const r = await api('/api/campaigns/run', { method: 'POST', body: { playbook: pb.id, ...targetBody(sel) } }); location.href = '/console/campaign/' + r.id; }
           catch (err) { TA.toast(err.message); e.currentTarget.disabled = false; }
         };
       }

@@ -24,7 +24,7 @@ const { Pool } = require('pg');
 
 const GLOBAL_TABLES = ['app_user', 'workspace', 'membership', 'session', 'platform_owner', 'oauth_state', 'platform_audit', 'platform_setting'];
 // Tenant-owned tables get tenant_id + forced RLS.
-const TENANT_TABLES = ['workspace_connection', 'saved_demo', 'integration', 'runner', 'runner_job', 'activity_event', 'attack_run', 'lab_deployment', 'campaign_run'];
+const TENANT_TABLES = ['workspace_connection', 'saved_demo', 'integration', 'runner', 'runner_job', 'activity_event', 'attack_run', 'lab_deployment', 'campaign_run', 'lab_host', 'lab_job'];
 
 const DDL = `
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -200,6 +200,41 @@ CREATE TABLE IF NOT EXISTS campaign_run (
   finished_at timestamptz,
   PRIMARY KEY (tenant_id, id)
 );
+-- A machine the console manages over SSH (an existing VM by IP, or one it
+-- created on Proxmox / AWS). Secrets are encrypted before they get here.
+CREATE TABLE IF NOT EXISTS lab_host (
+  tenant_id uuid NOT NULL REFERENCES workspace(id) ON DELETE CASCADE,
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  name text NOT NULL,
+  address text NOT NULL,
+  port int NOT NULL DEFAULT 22,
+  username text NOT NULL,
+  auth_kind text NOT NULL DEFAULT 'key',          -- key (the console's key) | password
+  secret_enc bytea,
+  provider text NOT NULL DEFAULT 'ssh',           -- ssh | proxmox
+  deployment_id uuid,
+  facts jsonb NOT NULL DEFAULT '{}'::jsonb,
+  status text NOT NULL DEFAULT 'new',             -- new | reachable | unreachable
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id)
+);
+
+-- One button press on a lab host: an allowlisted action and its transcript.
+CREATE TABLE IF NOT EXISTS lab_job (
+  tenant_id uuid NOT NULL REFERENCES workspace(id) ON DELETE CASCADE,
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  host_id uuid NOT NULL,
+  action text NOT NULL,
+  status text NOT NULL DEFAULT 'running',         -- running | done | error
+  steps jsonb NOT NULL DEFAULT '[]'::jsonb,
+  requested_by text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz,
+  PRIMARY KEY (tenant_id, id)
+);
+CREATE INDEX IF NOT EXISTS lab_job_host_idx ON lab_job(tenant_id, host_id, created_at DESC);
+
 -- At most one running unified demo per workspace, enforced atomically.
 CREATE UNIQUE INDEX IF NOT EXISTS campaign_one_running ON campaign_run(tenant_id) WHERE status = 'running';
 

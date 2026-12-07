@@ -27,6 +27,7 @@ const crypto = require('crypto');
 const db = require('./db');
 const { svcUrl, resolve } = require('./connections');
 const { TenantConnectionStore } = require('./tenant-connections');
+const labhosts = require('./labhosts');
 
 const AIT = svcUrl('aitarget', 'http://ai-target:8000');
 const APPSEC = svcUrl('appsec', 'http://app-sec:8000');
@@ -189,6 +190,41 @@ function tmasOutcome(engine, stage, s, extra) {
       reason: flagged ? `policy ${pol || 'not evaluated'}: ${crit} critical vulnerabilities, ${secrets} secret(s)${extra ? ', ' + extra : ''}` : '',
       ref: (s.rep.malware && s.rep.malware.scanID) || ((s.rep.artifactMetadata || {}).imageDigest || '') }],
     keywords: [] };
+}
+
+/** Run a workload attack ON a lab host (over SSH) or, for IPS, at it (over the network). */
+async function hostAttack(ctx, mod, module, keywords) {
+  const t = ctx.target;
+  if (mod === 'host-ips') {
+    const base = `http://${t.address}:5000`;
+    const out = await ctx.step('attack', 'Send exploit traffic to the host', async () => {
+      const tx = []; let reset = 0;
+      for (const [label, path] of [['SQL injection', "/posts?id=1%27%20OR%20%271%27=%271"], ['Cross-site scripting', '/posts?q=%3Cscript%3Ealert(document.cookie)%3C/script%3E'], ['Path traversal', '/../../../../etc/passwd']]) {
+        const r = await http(base + path, { timeout: 15000 });
+        if (!r.status) reset++;
+        tx.push({ cmd: `# ${label}\n` + req('GET', base + path), out: res(r, clip(r.text, 200)) });
+      }
+      return { value: { reset }, detail: reset ? `${reset} request(s) reset: consistent with an IPS block` : 'All requests reached the host', tx };
+    });
+    return { blocked: out.reset > 0, vulnerable: out.reset === 0, keywords, host: t.host, impact: out.reset ? 'Exploit traffic was reset before it reached the app.' : 'Exploit traffic reached the app unblocked.' };
+  }
+  const host = await labhosts.getHost(ctx.tenantId, t.hostId);
+  if (!host) throw new Error('That lab host was removed');
+  const r = await ctx.step('attack', `Run the ${module} attack on ${host.name}`, async () => {
+    const o = await labhosts.runSteps(ctx.tenantId, host, labhosts.HOST_ATTACKS[mod]);
+    if (o.error) throw new Error(o.error);
+    return { value: o, detail: o.ok ? 'Executed on the host' : 'A command failed on the host',
+      tx: o.steps.map((s) => ({ cmd: `[${host.name}] $ ${s.cmd}`, out: `${s.out || ''}${s.code != null ? `\n(exit ${s.code})` : ''}` })) };
+  });
+  const all = r.steps.map((s) => s.out || '').join('\n');
+  const blocked = mod === 'anti-malware' ? /GONE/.test(all) : mod === 'web-reputation' ? /BLOCKED/.test(all) : false;
+  const impact = {
+    'anti-malware': /GONE/.test(all) ? 'The malware file was removed from the host by real-time protection.' : 'The malware file stayed on the host.',
+    'web-reputation': /BLOCKED/.test(all) ? 'The connection to the malicious URL was blocked.' : 'The host reached the malicious URL.',
+    'integrity-monitoring': 'A backdoor account was added to /etc/passwd (then removed).',
+    'log-inspection': 'Five failed SSH logins then a success were written to the host’s auth log.',
+  }[mod];
+  return { blocked, vulnerable: !blocked, keywords, host: t.host, impact };
 }
 
 // ---------------------------------------------------------------------------
@@ -465,6 +501,7 @@ const SCENARIOS = [
     target: { kind: 'workload', label: 'Workload Protection lab', sub: module },
     technique, product: 'Server & Workload Protection (' + module + ')', verifyVia: ['API', 'MCP'], summary, expect,
     async attack(ctx) {
+      if (ctx.target.kind === 'labhost') return hostAttack(ctx, mod, module, keywords);
       const ev = await workloadTrigger(ctx, mod, `Run the ${module} trigger on the host`);
       return { blocked: /blocked|refused|reset/i.test(ev.description || ''), vulnerable: true, keywords, host: LAB_HOST, impact: clip(ev.description, 240) };
     },
@@ -473,7 +510,15 @@ const SCENARIOS = [
 
 const BY_ID = Object.fromEntries(SCENARIOS.map((s) => [s.id, s]));
 
-function targetFor(scn, deployment) {
+function targetFor(scn, deployment, labHost) {
+  if (labHost) {
+    const a = labHost.address; const host = (labHost.facts || {}).hostname || a;
+    const base = { kind: 'labhost', hostId: labHost.id, label: labHost.name, sub: `lab host ${a}`, address: a, host };
+    if (scn.target.kind === 'struts') return { ...base, url: `http://${a}:8080` };
+    if (scn.target.kind === 'vulnapi') return { ...base, url: `http://${a}:5000` };
+    if (scn.target.kind === 'workload') return { ...base, url: `ssh://${labHost.username}@${a}:${labHost.port}` };
+    return null;
+  }
   if (deployment) {
     const o = deployment.outputs || {};
     const url = scn.target.kind === 'struts' ? o.strutsUrl : scn.target.kind === 'vulnapi' ? o.vulnApiUrl : null;
@@ -597,7 +642,7 @@ async function saveRun(tenantId, runId, fields) {
 }
 
 function makeCtx(tenantId, run, v1, steps) {
-  const ctx = { runId: run.id, target: run.target, v1 };
+  const ctx = { runId: run.id, target: run.target, v1, tenantId };
   ctx.step = async (kind, title, fn) => {
     const s = { kind, title, status: 'running', at: new Date().toISOString() };
     steps.push(s);
@@ -683,7 +728,7 @@ const PLAYBOOKS = [{
 }];
 const PLAYBOOK_BY_ID = Object.fromEntries(PLAYBOOKS.map((p) => [p.id, p]));
 
-async function runCampaign(tenantId, camp, playbook, deployment, login) {
+async function runCampaign(tenantId, camp, playbook, deployment, login, labHost) {
   const stages = playbook.stages.map((st) => ({ ...st, runId: null }));
   const save = (f) => db.tenantTx(tenantId, (c) => c.query(
     `UPDATE campaign_run SET stages=$3${f.done ? ", status='done', finished_at=now()" : ''} WHERE tenant_id=$1 AND id=$2`, [tenantId, camp.id, JSON.stringify(stages)]));
@@ -691,7 +736,8 @@ async function runCampaign(tenantId, camp, playbook, deployment, login) {
   for (const st of stages) {
     const scn = BY_ID[st.scenario];
     // A deployed lab serves the stages it provides; the rest use the built-in lab.
-    const target = (deployment && targetFor(scn, deployment)) || targetFor(scn, null);
+    // A lab host or deployed lab serves the stages it can; the rest use the built-in lab.
+    const target = (labHost && targetFor(scn, null, labHost)) || (deployment && targetFor(scn, deployment)) || targetFor(scn, null);
     const row = await db.tenantTx(tenantId, (c) => c.query(
       'INSERT INTO attack_run(tenant_id, scenario, target, requested_by, campaign_id) VALUES($1,$2,$3,$4,$5) RETURNING *',
       [tenantId, scn.id, JSON.stringify(target), login, camp.id]));
@@ -707,7 +753,7 @@ function gapFor(scn, run) {
   const ev = run.evidence || {};
   if (run.verdict === 'failed') return `The test could not run: ${ev.error || 'see the run'}.`;
   if (run.verdict === 'unverified' && scn.id === 'api-sqli') return 'Nothing inspects the API: put a WAF in front of it, deploy Container Security runtime protection, or protect the host with an agent that runs Intrusion Prevention.';
-  if (ev.agent && ev.agent.missing) return `Install a Vision One agent (Server & Workload Protection) on ${ev.agent.endpoint}, or deploy a lab with the agent install command, so this attack can be detected.`;
+  if (ev.agent && ev.agent.missing) return `No Vision One agent on ${ev.agent.endpoint}: run this on a lab host and press Infrastructure → Lab hosts → Install Vision One agent, so the attack can be detected.`;
   const inl = ev.inline || [];
   if (run.verdict === 'confirmed' && !run.blocked && inl.some((i) => i.engine === 'AI Guard')) return 'AI Guard detected it but its policy action is Allow: set it to Block to stop it.';
   if (run.verdict === 'confirmed' && !run.blocked && inl.some((i) => /Code Security|Container Security/.test(i.engine))) return 'Flagged, but the Code Security policy rules are set to Log: set them to Block to fail the pipeline.';
@@ -765,7 +811,12 @@ function mount(app, jsonParser, tenancy, onEvent) {
       if (!d.rowCount) return rs.status(400).json({ error: 'That lab is not ready' });
       deployment = d.rows[0];
     }
-    const target = targetFor(scn, deployment);
+    let labHost = null;
+    if (body.labHostId) {
+      labHost = await labhosts.getHost(rq.tenantId, body.labHostId);
+      if (!labHost) return rs.status(400).json({ error: 'No such lab host' });
+    }
+    const target = targetFor(scn, deployment, labHost);
     if (!target) return rs.status(400).json({ error: 'That lab does not provide this target' });
     const row = await T(rq, (c) => c.query('INSERT INTO attack_run(tenant_id, scenario, target, requested_by) VALUES($1,$2,$3,$4) RETURNING *',
       [rq.tenantId, scn.id, JSON.stringify(target), rq.auth.login]));
@@ -797,6 +848,11 @@ function mount(app, jsonParser, tenancy, onEvent) {
       if (!d.rowCount) return rs.status(400).json({ error: 'That lab is not ready' });
       deployment = d.rows[0];
     }
+    let labHost = null;
+    if ((rq.body || {}).labHostId) {
+      labHost = await labhosts.getHost(rq.tenantId, rq.body.labHostId);
+      if (!labHost) return rs.status(400).json({ error: 'No such lab host' });
+    }
     // The unique index campaign_one_running makes "one at a time" atomic:
     // a concurrent second request fails here instead of starting twice.
     let row;
@@ -807,8 +863,8 @@ function mount(app, jsonParser, tenancy, onEvent) {
       if (e.code === '23505') return rs.status(409).json({ error: 'A unified demo is already running in this workspace' });
       throw e;
     }
-    if (onEvent) onEvent(rq.tenantId, { tool: 'console', event: `Unified demo started: ${pb.name}`, detail: deployment ? deployment.name : 'built-in lab', source: rq.auth.login });
-    runCampaign(rq.tenantId, row.rows[0], pb, deployment, rq.auth.login).catch(() => {});
+    if (onEvent) onEvent(rq.tenantId, { tool: 'console', event: `Unified demo started: ${pb.name}`, detail: labHost ? labHost.name : deployment ? deployment.name : 'built-in lab', source: rq.auth.login });
+    runCampaign(rq.tenantId, row.rows[0], pb, deployment, rq.auth.login, labHost).catch(() => {});
     rs.status(202).json({ id: row.rows[0].id, seq: row.rows[0].seq });
   });
 

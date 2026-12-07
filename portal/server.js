@@ -29,6 +29,7 @@ const auth = require('./auth');
 const tenancy = require('./tenancy');
 const attacks = require('./attacks');
 const integrations = require('./integrations');
+const labhosts = require('./labhosts');
 
 const PORT = process.env.PORTAL_PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -84,6 +85,7 @@ function tenantEvent(tenantId, e) {
 }
 attacks.mount(app, jsonParser, tenancy, tenantEvent);
 integrations.mount(app, jsonParser, tenancy, tenantEvent);
+labhosts.mount(app, jsonParser, tenancy, tenantEvent);
 
 app.get('/api/console/events', tenancy.requireWorkspace, async (req, res) => {
   const r = await tenancy.enterTenant(req, (c) => c.query('SELECT ts, tool, kind, event, detail, source FROM activity_event ORDER BY ts DESC LIMIT 40'));

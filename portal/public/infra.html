@@ -23,6 +23,35 @@
       </header>
 
       <section class="section">
+        <div class="section-head"><h2>Lab hosts</h2><span class="muted small">Your machines, managed by the console over SSH. You enter the address and keys; the buttons do the rest.</span></div>
+        <div class="cols-2" style="align-items:stretch">
+          <div class="card">
+            <div style="display:flex;gap:11px;align-items:flex-start"><span class="ib blue" id="keyIc"></span><span style="flex:1;min-width:0"><h3>Console SSH key</h3>
+              <div class="muted small" style="margin-top:3px">Add this line to <span class="mono">~/.ssh/authorized_keys</span> of the SSH user on each lab host. It is unique to this workspace.</div></span></div>
+            <div class="code-blk" id="pubKey" style="margin:0">…</div>
+            <div class="actions"><button class="btn sm" id="copyKey">Copy</button><span class="muted small mono" id="keyFp"></span></div>
+          </div>
+          <div class="card">
+            <div style="display:flex;gap:11px;align-items:flex-start"><span class="ib red" id="agentIc"></span><span style="flex:1;min-width:0"><h3>Vision One agent installer (Linux)</h3>
+              <div class="muted small" style="margin-top:3px">Vision One → Endpoint Inventory → Agent Installer → Linux deployment script. Stored encrypted; its activation token is masked in every transcript.</div></span>
+              <span id="agentState"></span></div>
+            <textarea id="agentScript" class="mono" rows="4" placeholder="Paste the deployment script to set or replace it"></textarea>
+            <div class="actions"><button class="btn sm primary" id="saveAgent">Save installer</button><span class="msg" id="agentMsg"></span></div>
+          </div>
+        </div>
+        <form class="card" id="addHost" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end">
+          <label class="field">Name<input name="name" class="mono" placeholder="swp-lab-1" maxlength="40"></label>
+          <label class="field">IP or host name<input name="address" class="mono" placeholder="192.168.1.60" required></label>
+          <label class="field">SSH port<input name="port" class="mono" value="22"></label>
+          <label class="field">SSH user<input name="username" class="mono" placeholder="ubuntu" required></label>
+          <label class="field">Sign in with<select name="authKind" id="authKind"><option value="key">Console key</option><option value="password">Password</option></select></label>
+          <label class="field" id="pwField" hidden>Password<input name="password" type="password" class="mono" autocomplete="off"></label>
+          <div class="actions"><button class="btn primary sm" type="submit">Add lab host</button><span class="msg" id="addMsg"></span></div>
+        </form>
+        <div id="hosts" style="display:flex;flex-direction:column;gap:14px"></div>
+      </section>
+
+      <section class="section">
         <div class="section-head"><h2>Connections</h2><span class="muted small">Workspace owner or admin can change these</span></div>
         <div class="cols-2" id="integrations" style="align-items:stretch"></div>
       </section>
@@ -154,8 +183,90 @@
         if (d.deployments.some((x) => ['creating', 'deleting'].includes(x.status))) depTimer = setTimeout(loadDeps, 8000);
       }
 
+      // ---------------- lab hosts ----------------
+      let ACTIONS = {}; let jobTimer = null; const openJob = {};
+      const ORDER = ['check', 'install-docker', 'deploy-targets', 'install-agent', 'agent-status', 'start-targets', 'stop-targets', 'remove-targets'];
+      const stLight = (st) => ({ done: 'light', running: 'light run', warn: 'light warn', error: 'light bad' }[st] || 'light off');
+      document.getElementById('keyIc').innerHTML = icon('key'); document.getElementById('agentIc').innerHTML = icon('shield');
+
+      async function loadKeys() {
+        const [k, a] = await Promise.all([api('/api/labhosts/ssh-key'), api('/api/labhosts/agent-installer')]);
+        document.getElementById('pubKey').textContent = k.publicKey;
+        document.getElementById('keyFp').textContent = k.fingerprint;
+        document.getElementById('agentState').innerHTML = a.set ? `<span class="chip ok mono">SAVED · ${a.lines} LINES</span>` : '<span class="chip mono">NOT SET</span>';
+      }
+      document.getElementById('copyKey').onclick = async () => {
+        const t = document.getElementById('pubKey').textContent;
+        try { await navigator.clipboard.writeText(t); toast('Copied'); } catch (_) { const r = document.createRange(); r.selectNodeContents(document.getElementById('pubKey')); getSelection().removeAllRanges(); getSelection().addRange(r); toast('Selected: press Ctrl+C'); }
+      };
+      document.getElementById('saveAgent').onclick = async () => {
+        const m = document.getElementById('agentMsg'); m.className = 'msg';
+        try { await api('/api/labhosts/agent-installer', { method: 'PUT', body: { linux: document.getElementById('agentScript').value } }); document.getElementById('agentScript').value = ''; m.className = 'msg ok'; m.textContent = 'Saved'; loadKeys(); }
+        catch (e) { m.className = 'msg error'; m.textContent = e.message; }
+      };
+      document.getElementById('authKind').onchange = (e) => { document.getElementById('pwField').hidden = e.target.value !== 'password'; };
+      document.getElementById('addHost').onsubmit = async (e) => {
+        e.preventDefault(); const m = document.getElementById('addMsg'); m.className = 'msg'; m.textContent = '';
+        const b = Object.fromEntries(new FormData(e.target).entries());
+        try { const h = await api('/api/labhosts', { method: 'POST', body: b }); e.target.reset(); document.getElementById('pwField').hidden = true; await loadHosts(); runAction(h.id, 'check'); }
+        catch (err) { m.className = 'msg error'; m.textContent = err.message; }
+      };
+
+      function hostCard(h) {
+        const f = h.facts || {};
+        const facts = [['host', f.hostname], ['os', f.os], ['docker', f.docker], ['agent', f.agent], ['targets', f.targets != null ? (f.targets ? `${f.targets} running` : 'none') : ''], ['host key', f.hostKey]]
+          .filter(([, v]) => v).map(([k, v]) => `<span style="color:var(--muted)">${k.padEnd(8, ' ')}</span> ${esc(v)}`).join('<br>');
+        const agentChip = f.agent === 'running' ? '<span class="chip ok mono">AGENT RUNNING</span>' : f.agent === 'installed' ? '<span class="chip blue mono">AGENT INSTALLED</span>' : f.agent ? '<span class="chip warn mono">NO AGENT</span>' : '';
+        return `<div class="panel" data-host="${esc(h.id)}">
+          <div class="panel-h"><span class="t"><span class="${h.status === 'reachable' ? 'light' : h.status === 'unreachable' ? 'light bad' : 'light off'}"></span>&nbsp; ${esc(h.name)}</span>
+            <span class="h">${esc(h.username)}@${esc(h.address)}:${esc(h.port)} · ${h.auth_kind === 'password' ? 'password' : 'console key'} ${agentChip}</span></div>
+          <div class="panel-b" style="display:flex;flex-wrap:wrap;gap:16px">
+            <div class="mono" style="flex:1 1 280px;font-size:12px;line-height:1.75;color:var(--text-2);min-width:0;overflow-wrap:anywhere">${facts || '<span style="color:var(--muted)">Press Check connection.</span>'}</div>
+            <div style="flex:2 1 420px;display:flex;flex-wrap:wrap;gap:8px;align-content:flex-start">
+              ${ORDER.map((a) => `<button class="btn sm${a === 'install-agent' || a === 'deploy-targets' ? ' primary' : ''}" data-act="${a}" title="${esc((ACTIONS[a] || {}).what || '')}">${esc((ACTIONS[a] || {}).label || a)}</button>`).join('')}
+              <button class="btn sm danger" data-rm="1">Remove host</button>
+            </div>
+          </div>
+          <div class="job" id="job-${esc(h.id)}"></div>
+        </div>`;
+      }
+
+      async function loadHosts() {
+        const d = await api('/api/labhosts');
+        ACTIONS = d.actions;
+        const box = document.getElementById('hosts');
+        box.innerHTML = d.hosts.length ? d.hosts.map(hostCard).join('') : '<div class="empty">No lab hosts yet. Authorize the console key on a VM, then add it above.</div>';
+        box.querySelectorAll('[data-host]').forEach((el) => {
+          const id = el.dataset.host;
+          el.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => runAction(id, b.dataset.act));
+          const rm = el.querySelector('[data-rm]');
+          rm.onclick = async () => { if (rm.dataset.armed !== '1') { rm.dataset.armed = '1'; rm.textContent = 'Click again to remove'; setTimeout(() => { rm.dataset.armed = ''; rm.textContent = 'Remove host'; }, 4000); return; } await api('/api/labhosts/' + id, { method: 'DELETE' }); loadHosts(); };
+          if (openJob[id]) showJob(id, openJob[id]);
+        });
+      }
+
+      async function runAction(hostId, action) {
+        try { const j = await api(`/api/labhosts/${hostId}/actions/${action}`, { method: 'POST' }); openJob[hostId] = j.id; showJob(hostId, j.id); }
+        catch (e) { toast(e.message); }
+      }
+
+      async function showJob(hostId, jobId) {
+        const el = document.getElementById('job-' + hostId); if (!el) return;
+        const j = await api('/api/labhosts/jobs/' + jobId);
+        const label = (ACTIONS[j.action] || {}).label || j.action;
+        el.innerHTML = `<div style="border-top:1px solid var(--base-700);padding:12px 16px">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px"><span class="${stLight(j.status)}"></span><b style="font-size:13px">${esc(label)}</b>
+            <span class="mono" style="font-size:11px;color:var(--muted)">${esc(j.status.toUpperCase())} · ${esc(j.requested_by || '')} · ${new Date(j.created_at).toLocaleTimeString()}</span></div>
+          ${(j.steps || []).map((s) => `<div class="tx"><div class="tx-h"><span class="${stLight(s.status)}"></span>&nbsp; ${esc(s.title)}${s.code != null ? ` · exit ${s.code}` : ''}${s.ms != null ? ` · ${s.ms} ms` : ''}</div>
+            <pre class="tx-cmd">$ ${esc(s.cmd || '')}</pre>${s.out != null ? `<pre class="tx-out">${esc(s.out)}</pre>` : ''}</div>`).join('')}</div>`;
+        if (j.status === 'running') { clearTimeout(jobTimer); jobTimer = setTimeout(() => showJob(hostId, jobId), 1500); }
+        else if (j.action === 'check' || j.action === 'deploy-targets' || j.action === 'remove-targets' || j.action === 'install-agent') { setTimeout(loadHosts, 300); }
+      }
+
       await loadAll();
       await loadDeps();
+      await loadKeys().catch((e) => toast(e.message));
+      await loadHosts().catch((e) => toast(e.message));
     })();
   </script>
 </body>
