@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Awaiting approval · Holodeck</title>
+  <link rel="icon" href="/logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" />
+  <link rel="stylesheet" href="/ui/light.css" />
+  <style>
+    .wrap { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+    .card2 { width: 100%; max-width: 460px; background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 34px 30px; box-shadow: 0 20px 60px rgba(15,23,42,.08); text-align: center; }
+    .ring { width: 56px; height: 56px; border-radius: 50%; background: var(--red-soft); border: 1px solid var(--red-border); color: var(--red-dark); display: grid; place-items: center; margin: 0 auto 16px; }
+    .card2 h1 { font-size: 22px; }
+    .card2 p { color: var(--body); line-height: 1.55; margin: 12px 0 0; }
+    .who { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 13.5px; color: var(--muted); }
+    .ava { width: 26px; height: 26px; border-radius: 50%; background: var(--red); color: #fff; display: grid; place-items: center; font-size: 12px; font-weight: 700; overflow: hidden; }
+    .ava img { width: 100%; height: 100%; object-fit: cover; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card2">
+      <div class="ring"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
+      <h1>Your workspace is awaiting approval</h1>
+      <p>Thanks for signing in. A platform owner needs to approve your workspace before you can run demos. This page will refresh automatically once you're approved.</p>
+      <div class="who" id="who"></div>
+      <div style="margin-top:22px"><button class="btn sm" id="out">Sign out</button></div>
+    </div>
+  </div>
+  <script>
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    document.getElementById('out').addEventListener('click', async () => {
+      try { await fetch('/api/logout', { method: 'POST' }); } catch (_) {}
+      location.href = '/signin';
+    });
+    async function check() {
+      let s = {};
+      try { s = await (await fetch('/api/session')).json(); } catch (_) { return; }
+      if (!s.authenticated) { location.href = '/signin'; return; }
+      if (s.hasWorkspace) { location.href = '/'; return; }
+      const ava = s.avatar ? `<span class="ava"><img src="${esc(s.avatar)}" alt=""></span>` : `<span class="ava">${esc((s.login || '?').slice(0,2).toUpperCase())}</span>`;
+      document.getElementById('who').innerHTML = `${ava}<span>Signed in as <strong>${esc(s.login || '')}</strong></span>`;
+    }
+    check();
+    setInterval(check, 15000);
+  </script>
+</body>
+</html>

@@ -1,12 +1,12 @@
-/* TrendAI Solutions Demo Center — content model.
+/* Holodeck — content model.
  *
  * Industries (fictional companies), the official Trend Vision One solution
- * modules, and the demo stories that tie tools together. The Demo Center pages
+ * modules, and the demo stories that tie tools together. The Holodeck pages
  * (center/industry/story) render entirely from this file; tools come from
  * demos.js. Keep product names as the official Vision One module names.
  */
 (function () {
-  // Official Trend Vision One modules shown in the Demo Center.
+  // Official Trend Vision One modules shown in the Holodeck.
   const SOLUTIONS = [
     { id: 'ai', name: 'AI Security', blurb: 'AI Guard, AI Scanner (TMAS) and ZTSA AI Service Access.', color: '#22d3ee' },
     { id: 'file', name: 'File Security', blurb: 'File Security SDK for uploads and cloud file storage.', color: '#38bdf8' },
@@ -19,7 +19,7 @@
   ];
 
   // Steps reference a tool by its demos.js id (opens /tool/<id>), or an action
-  // the Demo Center runs itself. `expect` = what the viewer should see;
+  // the Holodeck runs itself. `expect` = what the viewer should see;
   // `solution` = the Vision One module; `console` = where it shows in Vision One.
   const INDUSTRIES = [
     {

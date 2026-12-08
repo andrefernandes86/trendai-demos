@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Unified demo · Holodeck</title>
+  <link rel="icon" href="/logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" />
+  <link rel="stylesheet" href="/ui/trendai.css" />
+  <style>
+    .story { display: flex; flex-direction: column; }
+    .stage { display: grid; grid-template-columns: 150px 28px 1fr auto; gap: 14px; align-items: flex-start; padding: 14px 16px; border-top: 1px solid var(--base-700); }
+    .stage:first-child { border-top: 0; }
+    .stage .phase { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); padding-top: 6px; }
+    .stage .story-t { font-size: 13.5px; font-weight: 600; }
+    .stage .story-s { font-size: 12.5px; color: var(--text-2); margin-top: 3px; overflow-wrap: anywhere; }
+    .stage .story-m { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .stage .gap { margin-top: 7px; font-size: 12px; color: var(--warn); }
+    .stage .right { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+    @media (max-width: 800px) { .stage { grid-template-columns: 28px 1fr; } .stage .phase { grid-column: 1 / -1; padding: 0; } .stage .right { grid-column: 2; align-items: flex-start; } }
+  </style>
+</head>
+<body data-page="console">
+  <div class="shell">
+    <aside class="side" id="side" aria-label="Console navigation"></aside>
+    <main class="main">
+      <div class="sysbar"><span>HOLODECK // <b>UNIFIED DEMO</b></span><span class="sp"></span><span id="live"></span></div>
+      <header class="page-head">
+        <div>
+          <span class="mono-eyebrow" id="eyebrow">// unified demo</span>
+          <h1 id="title">Loading…</h1>
+          <p class="lead" id="lead"></p>
+        </div>
+        <div class="actions"><button class="btn primary" id="again" hidden></button></div>
+      </header>
+      <div class="tiles" id="score"></div>
+      <div class="row" style="align-items:flex-start">
+        <section class="panel" style="flex:2 1 560px">
+          <div class="panel-h"><span class="t">The attack, stage by stage</span><span class="h" id="progress"></span></div>
+          <div class="story" id="story"></div>
+        </section>
+        <section class="panel" style="flex:1 1 300px">
+          <div class="panel-h"><span class="t">Coverage gaps</span><span class="h">what to change</span></div>
+          <div id="gaps"><div class="empty">Appears as stages finish.</div></div>
+        </section>
+      </div>
+    </main>
+  </div>
+  <script src="/demos.js"></script>
+  <script src="/ui/shell.js"></script>
+  <script>
+    (async () => {
+      const s = await TA.boot(); if (!s) return;
+      const { api, esc, icon } = TA;
+      const id = location.pathname.split('/').pop();
+      const chip = (run) => !run ? '<span class="chip mono">QUEUED</span>'
+        : run.status === 'running' ? '<span class="chip blue mono"><span class="light run"></span>RUNNING</span>'
+        : run.verdict === 'confirmed' ? `<span class="chip ok mono">CONFIRMED${run.blocked ? ' · BLOCKED' : ''}</span>`
+        : run.verdict === 'unverified' ? '<span class="chip warn mono">UNVERIFIED</span>' : '<span class="chip bad mono">FAILED</span>';
+      const node = (run) => !run ? 'off' : run.status === 'running' ? 'run' : run.verdict === 'confirmed' ? '' : run.verdict === 'unverified' ? 'warn' : 'bad';
+      let timer;
+
+      async function load() {
+        const c = await api('/api/campaigns/' + id);
+        document.title = `${c.name} · Holodeck`;
+        document.getElementById('eyebrow').textContent = `// unified demo · U-${c.seq}`;
+        document.getElementById('title').textContent = c.name;
+        document.getElementById('lead').textContent = c.summary;
+        const sc = c.score;
+        const t = (k, v, sub, cls, ic, color) => `<div class="panel tile"><span class="k"><span class="ib ${cls}">${icon(ic)}</span>${k}</span><span class="v"${color ? ` style="color:${color}"` : ''}>${v}</span><span class="s">${sub}</span></div>`;
+        document.getElementById('score').innerHTML =
+          t('stages run', `${sc.done}/${sc.total}`, c.status === 'running' ? 'in progress' : 'finished', 'blue', 'bolt') +
+          t('attack succeeded', sc.succeeded, 'reached its goal on the target', 'red', 'target', 'var(--brand-red)') +
+          t('confirmed by Vision One', sc.confirmed, 'detected, with proof', 'ok', 'check', 'var(--ok)') +
+          t('blocked', sc.blocked, 'stopped before impact', 'blue', 'shield');
+        document.getElementById('progress').textContent = `${sc.done} of ${sc.total} done`;
+        document.getElementById('live').innerHTML = c.status === 'running' ? '<span class="light run"></span> RUNNING' : `<span class="light${sc.confirmed === sc.total ? '' : ' warn'}"></span> ${sc.confirmed}/${sc.total} CONFIRMED`;
+
+        document.getElementById('story').innerHTML = c.stages.map((st) => `
+          <div class="stage">
+            <div class="phase">${esc(st.phase)}</div>
+            <div style="padding-top:3px"><span class="light ${node(st.run)}"></span></div>
+            <div style="min-width:0"><div class="story-t">${esc(st.story)}</div>
+              <div class="story-m">${esc(st.name)} · ${esc(st.product)}</div>
+              ${st.run && st.run.impact ? `<div class="story-s">${esc(st.run.impact)}</div>` : ''}
+              ${st.run && st.run.gap ? `<div class="gap">${icon('eye', 12)} ${esc(st.run.gap)}</div>` : ''}</div>
+            <div class="right">${chip(st.run)}${st.run ? `<a class="btn sm" href="/console/run/${esc(st.run.id)}">Proof · R-${esc(st.run.seq)}</a>` : ''}</div>
+          </div>`).join('');
+
+        const gaps = c.stages.filter((st) => st.run && st.run.gap);
+        document.getElementById('gaps').innerHTML = gaps.length ? gaps.map((st) => `<div class="ev"><span class="k">${esc(st.phase)}</span><span class="v">${esc(st.run.gap)}</span></div>`).join('')
+          : `<div class="empty">${c.status === 'running' ? 'Appears as stages finish.' : 'No gaps: every stage was confirmed and blocked.'}</div>`;
+
+        const again = document.getElementById('again');
+        again.hidden = c.status === 'running';
+        again.innerHTML = icon('play', 13) + ' Run the story again';
+        again.onclick = async () => { again.disabled = true; try { const n = await api('/api/campaigns/run', { method: 'POST', body: { playbook: c.playbook, ...(c.deployment_id ? { deploymentId: c.deployment_id } : {}) } }); location.href = '/console/campaign/' + n.id; } catch (e) { TA.toast(e.message); again.disabled = false; } };
+        return c;
+      }
+      const c = await load().catch((e) => { document.getElementById('title').textContent = e.message; return null; });
+      if (c && c.status === 'running') timer = setInterval(async () => { const x = await load().catch(() => null); if (x && x.status !== 'running') clearInterval(timer); }, 2500);
+    })();
+  </script>
+</body>
+</html>

@@ -15,6 +15,7 @@ beyond the chunk cap is never silently ignored: it is either blocked
 """
 
 import asyncio
+import re
 import collections
 import hashlib
 import io
@@ -153,11 +154,16 @@ async def _guard_call(cfg: dict, text: str) -> dict:
     reasons = res.get("reasons") or res.get("reason") or []
     if isinstance(reasons, str):
         reasons = [reasons]
-    out = {"verdict": "block" if decision == "block" else "allow", "reason": "; ".join(map(str, reasons))[:300]}
+    out = {"verdict": "block" if decision == "block" else "allow", "reason": "; ".join(map(str, reasons))[:300],
+           "ref": res.get("id") or res.get("requestId") or ""}  # Vision One request id, kept as evidence
     _CACHE[key] = out
     if len(_CACHE) > _CACHE_MAX:
         _CACHE.popitem(last=False)
     return out
+
+
+# AI Guard explains clean verdicts too ("no policy violation(s) detected").
+CLEAN_REASON = re.compile(r"no policy violation|no violation|not detected", re.I)
 
 
 async def ai_guard_scan(cfg: dict, text: str, stage: str) -> dict:
@@ -176,8 +182,15 @@ async def ai_guard_scan(cfg: dict, text: str, stage: str) -> dict:
     blocked = [i for i, r in enumerate(results) if r["verdict"] == "block"]
     errors = [i for i, r in enumerate(results) if r["verdict"] == "error"]
     reasons = sorted({r["reason"] for r in results if r["verdict"] != "allow" and r.get("reason")})
+    # Detections reported under an "allow" policy (the tenant logs instead of
+    # blocking) still count as detections; keep their reasons and the Vision
+    # One request id so the run can show them as evidence.
+    detected = sorted({r["reason"] for r in results if r["verdict"] == "allow" and r.get("reason")
+                       and not CLEAN_REASON.search(r["reason"])})
+    refs = [r.get("ref") for r in results if r.get("ref")]
     out = {**base, "chunks": len(chunks), "scanned_chunks": min(len(chunks), cap), "blocked_chunks": blocked,
-           "bytes": len(text.encode("utf-8", "replace")), "ms": int((time.time() - t0) * 1000)}
+           "bytes": len(text.encode("utf-8", "replace")), "ms": int((time.time() - t0) * 1000),
+           "ref": refs[0] if refs else ""}
     if blocked:
         return {**out, "verdict": "block", "reason": "; ".join(reasons) or "blocked by AI Guard"}
     if errors:
@@ -187,7 +200,7 @@ async def ai_guard_scan(cfg: dict, text: str, stage: str) -> dict:
         verdict = "block" if cfg.get("fail_closed") else "partial"
         return {**out, "verdict": verdict,
                 "reason": f"content too large: only the first {cap} of {len(chunks)} chunks were inspected"}
-    return {**out, "verdict": "allow", "reason": ""}
+    return {**out, "verdict": "allow", "reason": "; ".join(detected)[:300]}
 
 
 # =============================================================================

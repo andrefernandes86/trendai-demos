@@ -18,8 +18,8 @@ Requirements / notes:
   - A valid Vision One API key is REQUIRED (the real CLI refuses to start
     without TMAS_API_KEY). It is entered in the UI, kept in memory only, never
     written to disk, and never returned to the client in plaintext.
-  - The target is the bundled local Ollama instance, reached inside the compose
-    network at http://ollama:11434/v1/ (OpenAI-compatible API). Ollama ignores
+  - The target is a model on the Ollama server set in Holodeck Connections,
+    reached through its OpenAI-compatible API (<server>/v1/). Ollama ignores
     auth, so TARGET_API_KEY is a throwaway value.
   - A scan makes real calls to the target model AND to the Vision One judge
     backend for every attack attempt, so a full scan can take several minutes
@@ -36,7 +36,9 @@ import pty
 import re
 import select
 import struct
+import asyncio
 import subprocess
+import time
 import tempfile
 import termios
 import threading
@@ -50,12 +52,22 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 
 APP_DIR = Path(__file__).parent
-OLLAMA_BASE = "http://ollama:11434"
-# tmas targets the OpenAI-compatible endpoint Ollama exposes.
-TARGET_ENDPOINT = "http://ollama:11434/v1/"
+# The Ollama server to scan: Holodeck pushes the workspace's LLM endpoint
+# (Connections) at runtime via /api/settings. There is no bundled server;
+# OLLAMA_BASE_URL can preset one at start-up.
+DEFAULT_OLLAMA_BASE = os.environ.get("OLLAMA_BASE_URL", "").rstrip("/")
+
+
+def ollama_base() -> str:
+    return (SETTINGS.get("ollama_base") or DEFAULT_OLLAMA_BASE).rstrip("/")
+
+
+def target_endpoint() -> str:
+    # tmas targets the OpenAI-compatible endpoint Ollama exposes.
+    return ollama_base() + "/v1/"
 TMAS_BIN = "/usr/local/bin/tmas"
 SCAN_WORKDIR = "/tmp/aiscanner"
-# The bundled Ollama is CPU-only. Concurrent generations share the same cores,
+# Lab Ollama servers are often CPU-only. Concurrent generations share the same cores,
 # so each one runs slower — and tmas has a fixed (~60s) internal per-attack
 # timeout, so a slowed-down generation trips "context deadline exceeded".
 # Serializing attacks (1 at a time) gives each generation the full CPU, which
@@ -69,7 +81,7 @@ app = FastAPI()
 
 # --- Settings (in-memory only) -----------------------------------------
 
-SETTINGS: dict[str, str] = {"api_key": "", "region": "us-east-1"}
+SETTINGS: dict[str, str] = {"api_key": "", "region": "us-east-1", "ollama_base": ""}
 
 
 def mask_key(key: str) -> str:
@@ -86,27 +98,91 @@ def get_settings():
         "hasApiKey": bool(SETTINGS["api_key"]),
         "maskedKey": mask_key(SETTINGS["api_key"]),
         "region": SETTINGS["region"],
+        "ollamaBaseUrl": ollama_base(),
     }
 
 
 @app.post("/api/settings")
 async def save_settings(body: dict):
     api_key = str(body.get("apiKey", "")).strip()
-    region = str(body.get("region", "")).strip() or "us-east-1"
+    region = str(body.get("region", "")).strip()
+    base = str(body.get("ollamaBaseUrl", "")).strip().rstrip("/")
     if api_key:
         SETTINGS["api_key"] = api_key
-    SETTINGS["region"] = region
-    return {"ok": True, "hasApiKey": bool(SETTINGS["api_key"]), "maskedKey": mask_key(SETTINGS["api_key"])}
+    if region:
+        SETTINGS["region"] = region
+    if base:
+        if not base.startswith(("http://", "https://")):
+            raise HTTPException(400, "ollamaBaseUrl must start with http:// or https://")
+        SETTINGS["ollama_base"] = base
+    return {"ok": True, "hasApiKey": bool(SETTINGS["api_key"]), "maskedKey": mask_key(SETTINGS["api_key"]),
+            "ollamaBaseUrl": ollama_base()}
+
+
+# --- Artifact scans (Container Security / Code Security) ---------------
+# Holodeck's one-click tests run `tmas scan` on two ALLOWLISTED artifacts only;
+# nothing user-supplied reaches the command line.
+ARTIFACTS = {
+    "struts-image": {
+        "ref": "registry:andrefernandes86/demo-apachestruts-target:latest",
+        "flags": ["--vulnerabilities", "--malware", "--secrets"],
+        "label": "Container image used by the Apache Struts lab target",
+    },
+    "vulnerable-code": {
+        "ref": "dir:" + str(APP_DIR / "samples" / "vulnerable-app"),
+        "flags": ["--vulnerabilities", "--secrets"],
+        "label": "Source repository of the sample payments service",
+    },
+}
+
+
+@app.post("/api/artifact-scan")
+async def artifact_scan(body: dict):
+    art = ARTIFACTS.get(str(body.get("artifact", "")))
+    if not art:
+        raise HTTPException(400, "artifact must be one of: " + ", ".join(ARTIFACTS))
+    if not SETTINGS["api_key"]:
+        raise HTTPException(400, "Set the Vision One API key (Connections) first")
+    region = SETTINGS.get("region") or "us-east-1"
+    cmd = [TMAS_BIN, "scan", art["ref"], *art["flags"], "--region", region,
+           "--evaluatePolicy", "--redacted", "--output", "json"]
+    env = {**os.environ, "TMAS_API_KEY": SETTINGS["api_key"], "HOME": SCAN_WORKDIR}
+    t0 = time.time()
+    try:
+        proc = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, timeout=900,
+                                       env=env, cwd=SCAN_WORKDIR)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "tmas scan did not finish within 15 minutes")
+    report = None
+    out = proc.stdout.strip()
+    try:
+        report = json.loads(out[out.index("{"):]) if "{" in out else None
+    except ValueError:
+        report = None
+    # tmas exits 0 when the scan passes, 2 when it violates the Vision One
+    # Code Security policy; anything else is a failed scan.
+    return {
+        "artifact": art["ref"], "label": art["label"],
+        "command": " ".join(cmd[1:]),
+        "exitCode": proc.returncode,
+        "policyViolated": proc.returncode == 2,
+        "ok": proc.returncode in (0, 2) and report is not None,
+        "seconds": round(time.time() - t0, 1),
+        "report": report,
+        "stderr": proc.stderr[-3000:],
+    }
 
 
 # --- Ollama model discovery --------------------------------------------
 
 def ollama_list_models() -> list[dict]:
+    if not ollama_base():
+        raise HTTPException(400, "No Ollama server yet: add an LLM endpoint in Holodeck Connections.")
     try:
-        with urllib.request.urlopen(f"{OLLAMA_BASE}/api/tags", timeout=10) as resp:
+        with urllib.request.urlopen(f"{ollama_base()}/api/tags", timeout=10) as resp:
             data = json.load(resp)
     except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
-        raise HTTPException(502, f"Could not reach the local Ollama service: {e}")
+        raise HTTPException(502, f"Could not reach the Ollama server at {ollama_base()} — set the LLM endpoint in Holodeck Connections. ({e})")
     models = []
     for m in data.get("models", []):
         details = m.get("details", {})
@@ -221,7 +297,7 @@ def build_target_block(cfg: dict) -> list[str]:
             endpoint = normalize_openai_base(cfg["endpointUrl"]) + "/"
             model = cfg["openaiModel"]
         else:
-            endpoint = TARGET_ENDPOINT
+            endpoint = target_endpoint()
             model = cfg["model"]
         lines += [
             f"  endpoint: {endpoint}",
@@ -245,7 +321,7 @@ def build_config_yaml(cfg: dict, objective_ids, technique_ids, modifier_ids) -> 
         *build_target_block(cfg),
         "settings:",
         f"  concurrency: {CONCURRENCY}",
-        # Retry transient target failures — the bundled Ollama is CPU-only, so
+        # Retry transient target failures — a CPU-only Ollama server can be slow, so
         # a busy moment can time out a single attack; without this the attack
         # would be dropped instead of retried. Matches the real wizard default.
         "  retry:",
@@ -286,7 +362,7 @@ def warm_up_model(model: str) -> None:
         "options": {"num_predict": 1},
     }).encode()
     req = urllib.request.Request(
-        f"{OLLAMA_BASE}/api/generate", data=payload,
+        f"{ollama_base()}/api/generate", data=payload,
         headers={"Content-Type": "application/json"},
     )
     try:
@@ -725,7 +801,7 @@ async def api_start_scan(body: dict):
     if not SETTINGS["api_key"]:
         raise HTTPException(400, "A Vision One API key is required — the real tmas CLI will not run without it.")
 
-    # Only one scan at a time. The bundled Ollama is CPU-only; running several
+    # Only one scan at a time. Lab Ollama servers are often CPU-only; running several
     # tmas scans at once thrashes the box (each does its own concurrent model
     # calls), which starves everything and makes tmas's target validation time
     # out with "context deadline exceeded". Serializing scans is what keeps the

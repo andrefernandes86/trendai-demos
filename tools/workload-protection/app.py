@@ -179,7 +179,8 @@ def decoy_hash() -> str:
     return hashlib.sha256(DECOY_FILE.read_bytes()).hexdigest()
 
 
-def add_event(module_id: str, severity: str, rule: str, description: str, action: str) -> dict:
+def add_event(module_id: str, severity: str, rule: str, description: str, action: str,
+              transcript: list | None = None) -> dict:
     event = {
         "timestamp": now_iso(),
         "module": MODULES[module_id]["name"],
@@ -188,6 +189,9 @@ def add_event(module_id: str, severity: str, rule: str, description: str, action
         "rule": rule,
         "description": description,
         "action": action,
+        # Exactly what was executed on this host and what came back, so the
+        # demo shows the command and the response, not just a summary.
+        "transcript": transcript or [],
     }
     STATE["events"].insert(0, event)
     STATE["events"] = STATE["events"][:100]
@@ -228,13 +232,17 @@ def trigger_anti_malware() -> dict:
     Security console for the actual event. We deliberately never re-open the
     file afterward: a real agent may already be quarantining it, and
     re-reading a file mid-quarantine can itself raise a permission error."""
+    data = eicar_signature()
+    cmd = f"curl -s -o {EICAR_DROP_FILE} http://malware.wicar.org/data/eicar.com   # emulated: the same 68 bytes written locally"
     try:
-        EICAR_DROP_FILE.write_bytes(eicar_signature())
+        EICAR_DROP_FILE.write_bytes(data)
         outcome = f"File written to {EICAR_DROP_FILE}."
+        out = f"wrote {len(data)} bytes · sha256 {hashlib.sha256(data).hexdigest()}"
     except OSError as e:
         outcome = f"Write blocked immediately by host protection ({e})."
+        out = f"write refused: {e}"
     return add_event(
-        "anti-malware",
+        "anti-malware", transcript=[{"cmd": cmd, "out": out}],
         severity="Critical",
         rule="Eicar_test_file",
         description=(
@@ -258,21 +266,26 @@ def trigger_web_reputation() -> dict:
     STATE["wrs_target_index"] += 1
 
     outcome = None
+    tx = []
     for scheme in ("https", "http"):
+        url = f"{scheme}://{target['domain']}/"
         try:
-            urllib.request.urlopen(f"{scheme}://{target['domain']}/", timeout=5)
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                tx.append({"cmd": f"curl -s {url}", "out": f"HTTP {resp.status} · {len(resp.read(4096))}+ bytes received"})
             outcome = "Connection succeeded (no outbound block observed from here)."
             break
         except urllib.error.HTTPError as e:
+            tx.append({"cmd": f"curl -s {url}", "out": f"HTTP {e.code} {e.reason}"})
             # The connection succeeded at the network layer — the target
             # just returned an HTTP error status. That's still "reached it",
             # not a block, so don't fall through to trying the other scheme.
             outcome = f"Connection succeeded (HTTP {e.code} — no outbound block observed from here)."
             break
         except (urllib.error.URLError, socket.timeout, OSError) as e:
+            tx.append({"cmd": f"curl -s {url}", "out": f"failed: {e}"})
             outcome = f"Connection blocked/failed ({e}) — consistent with a Web Reputation block."
     return add_event(
-        "web-reputation",
+        "web-reputation", transcript=tx,
         severity=target["severity"],
         rule=f"Web Reputation Service — {target['category']}",
         description=(
@@ -318,21 +331,27 @@ def trigger_host_ips() -> dict:
     rule = IPS_RULES[STATE["ips_rule_index"] % len(IPS_RULES)]
     STATE["ips_rule_index"] += 1
 
+    tx = []
     if "remote_file" in rule:
+        src = GITHUB_TIPPINGPOINT_BASE + rule["remote_file"]
         try:
-            with urllib.request.urlopen(GITHUB_TIPPINGPOINT_BASE + rule["remote_file"], timeout=10) as resp:
+            with urllib.request.urlopen(src, timeout=10) as resp:
                 payload_bytes = resp.read()
+            tx.append({"cmd": f"curl -s {src}", "out": f"HTTP 200 · {len(payload_bytes)} bytes (exploit PoC, kept in memory)"})
             outcome = _send_ips_probe_to_portal(body=payload_bytes, query=None)
+            tx.append({"cmd": f"curl -s -X POST --data-binary @poc http://portal:3000/probe   # {len(payload_bytes)}-byte body", "out": outcome})
             transport = "sent as a simulated file upload"
         except (urllib.error.URLError, socket.timeout, OSError) as e:
+            tx.append({"cmd": f"curl -s {src}", "out": f"failed: {e}"})
             outcome = f"Could not fetch the test payload to relay ({e})."
             transport = "fetch failed before it could be sent"
     else:
         outcome = _send_ips_probe_to_portal(body=None, query=rule["payload"])
+        tx.append({"cmd": "curl -s 'http://portal:3000/probe?probe=" + urllib.parse.quote(rule["payload"]) + "'", "out": outcome})
         transport = "sent as a query string"
 
     return add_event(
-        "host-ips",
+        "host-ips", transcript=tx,
         severity="Critical",
         rule=f"Rule {rule['id']} — {rule['name']}",
         description=(
@@ -353,13 +372,17 @@ def trigger_integrity_monitoring() -> dict:
     be added to this computer's Integrity Monitoring rule list; Deep
     Security agents don't watch arbitrary paths by default."""
     baseline = decoy_hash()
+    entry = "captaincaveman:x:1010:1010::/home/captaincaveman:/bin/bash"
     with DECOY_FILE.open("a") as f:
-        f.write("captaincaveman:x:1010:1010::/home/captaincaveman:/bin/bash\n")
+        f.write(entry + "\n")
     changed = decoy_hash()
     if changed == baseline:
         raise HTTPException(500, "Integrity check failed to detect the change.")
+    tx = [{"cmd": f"sha256sum {DECOY_FILE}", "out": baseline},
+          {"cmd": f"echo '{entry}' >> {DECOY_FILE}   # attacker's adduser CaptainCaveman", "out": "1 line appended"},
+          {"cmd": f"sha256sum {DECOY_FILE}", "out": f"{changed}  (changed)"}]
     return add_event(
-        "integrity-monitoring",
+        "integrity-monitoring", transcript=tx,
         severity="High",
         rule="Integrity Monitoring — Unauthorized File Change",
         description=(
@@ -400,8 +423,10 @@ def trigger_log_inspection() -> dict:
     if failed_count < 5 or not succeeded:
         raise HTTPException(500, "Log inspection threshold rule failed to match.")
 
+    tx = [{"cmd": f"cat >> {AUTH_LOG_FILE} <<EOF", "out": "\n".join(lines) + "\nEOF" + write_note},
+          {"cmd": f"grep -c 'Failed password for root from {src_ip}' {AUTH_LOG_FILE}", "out": f"{failed_count} failed, then 1 accepted → threshold rule matched"}]
     return add_event(
-        "log-inspection",
+        "log-inspection", transcript=tx,
         severity="Medium",
         rule="Log Inspection — Multiple Failed Logins Followed by Success",
         description=(

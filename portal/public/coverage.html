@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Detection coverage · Holodeck</title>
+  <link rel="icon" href="/logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" />
+  <link rel="stylesheet" href="/ui/trendai.css" />
+</head>
+<body data-page="coverage">
+  <div class="shell">
+    <aside class="side" id="side" aria-label="Console navigation"></aside>
+    <main class="main">
+      <div class="sysbar"><span>HOLODECK // <b>DETECTION COVERAGE</b></span><span class="sp"></span><span id="legend"></span></div>
+      <header class="page-head">
+        <div>
+          <span class="mono-eyebrow">// verify · what an attack can be confirmed against</span>
+          <h1>Detection coverage</h1>
+          <p class="lead">Every Trend Vision One capability an attack from this console can be confirmed against. Live ones have attack scenarios and verification wired up today; planned ones are next.</p>
+        </div>
+      </header>
+      <div id="pillars" style="display:flex;flex-direction:column;gap:14px"></div>
+    </main>
+  </div>
+  <script src="/demos.js"></script>
+  <script src="/ui/shell.js"></script>
+  <script>
+    (async () => {
+      const s = await TA.boot(); if (!s) return;
+      const { esc, icon, api } = TA;
+      const P = [
+        ['AI Security', [
+          ['V1-AIG', 'AI Guard', 'Prompt injection, data exfiltration and document injection, verdict id kept as proof', 'file', 'live'],
+          ['TMAS', 'AI Scanner (TMAS)', 'OWASP LLM Top-10 scan of a model', 'scan', 'tool'],
+          ['AISPM', 'AI Security Posture', 'Shadow-AI discovery, model and endpoint risk', 'eye', 'planned'],
+          ['CMPN', 'Vision One Companion', 'GenAI assistant explains the detection', 'chat', 'planned']]],
+        ['Endpoint & Workload', [
+          ['V1-SWP', 'Server & Workload Protection', 'Struts RCE, malware drop and C2 callback on a lab host (needs an agent on it)', 'server', 'live'],
+          ['EDR', 'Endpoint Security', 'Detect and respond on a workstation', 'shield', 'planned'],
+          ['CTNR', 'Container Security', 'Image scan and runtime policy on Kubernetes', 'layers', 'planned'],
+          ['MOBL', 'Mobile Security', 'Mobile threat defense', 'phone', 'planned']]],
+        ['Cloud & Data', [
+          ['V1-FS', 'File Security', 'Malware upload through an app’s attachment channel, scan id kept as proof', 'shield', 'live'],
+          ['CSPM', 'Cloud Security Posture', 'Misconfiguration findings on the deployed lab account', 'cloud', 'planned'],
+          ['CNAPP', 'Cloud Risk (CNAPP)', 'Prioritized cloud attack paths', 'cloud', 'planned'],
+          ['DSPM', 'Data Security Posture', 'Sensitive data at risk', 'layers', 'planned']]],
+        ['Network, Email & Identity', [
+          ['IPS', 'Intrusion Prevention', 'Virtual patching in front of the Struts target', 'server', 'planned'],
+          ['NDR', 'Network Detection & Response', 'C2 and lateral movement from traffic', 'activity', 'planned'],
+          ['EMAIL', 'Email & Collaboration Security', 'Phishing, BEC and malware in email', 'file', 'planned'],
+          ['ITDR', 'Identity Security', 'Compromised identities and risky sign-ins', 'user', 'planned']]],
+        ['Verification sources', [
+          ['WB', 'Workbench (Vision One API)', 'Alerts created since the attack, queried with the workspace key', 'key', 'live'],
+          ['MCP', 'Vision One MCP server', 'Workbench, observed attack techniques and agent presence, read-only', 'chat', 'live'],
+          ['OAT', 'Observed attack techniques', 'Endpoint telemetry for host attacks, through MCP', 'eye', 'live'],
+          ['SIEM', 'Agentic SIEM', 'AI-driven search and correlation', 'activity', 'planned']]],
+      ];
+      const n = (st) => P.flatMap(([, xs]) => xs).filter((x) => x[4] === st).length;
+      document.getElementById('legend').innerHTML = `<span class="chip ok mono">LIVE ${n('live')}</span> <span class="chip blue mono">TOOL ${n('tool')}</span> <span class="chip mono">PLANNED ${n('planned')}</span>`;
+      const chip = (st) => st === 'live' ? '<span class="chip ok mono">LIVE</span>' : st === 'tool' ? '<span class="chip blue mono">TOOL</span>' : '<span class="chip mono">PLANNED</span>';
+      document.getElementById('pillars').innerHTML = P.map(([pillar, xs]) => `<section class="panel"><div class="panel-h"><span class="t">${esc(pillar)}</span></div>
+        <div class="panel-b"><div class="cov">${xs.map(([code, nm, ds, ic, st]) => `<div class="tool2 ${st === 'planned' ? 'soon' : ''}"><span class="ib ${st === 'planned' ? 'blue' : 'red'}">${icon(ic)}</span>
+          <span class="txt"><div class="code">${esc(code)}</div><div class="nm">${esc(nm)}</div><div class="ds">${esc(ds)}</div></span>${chip(st)}</div>`).join('')}</div></div></section>`).join('');
+    })();
+  </script>
+</body>
+</html>

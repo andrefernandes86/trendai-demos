@@ -195,7 +195,7 @@ Connections is the source of truth: a key typed into a tool's own settings is re
 ### Using an external LLM (vLLM or another Ollama)
 
 1. In **Connections → LLM endpoints**, add the endpoint (for vLLM, the `/v1` URL and the served model name), make it the default and click **Test**. Or pre-seed it with `PLATFORM_LLM_URL` / `PLATFORM_LLM_PROVIDER` / `PLATFORM_LLM_MODEL` in `.env`.
-2. Leave `local-llm` out of `COMPOSE_PROFILES` so the bundled Ollama container doesn't start.
+2. Every AI tool gets the endpoint pushed automatically; there is no bundled LLM server.
 
 ## Prerequisites for individual demos
 
@@ -204,16 +204,13 @@ inert until configured.
 
 - **TrendAI Vision One File Security** — enter your Vision One File Security
   **API key + region** in the tool's own Settings UI (persisted to its volume).
-- **TrendAI Vision One AI Guard & File Security** — a bundled **Ollama**
-  container (model `gemma2:2b`, CPU) is included and pre-wired at
-  `http://ollama:11434`, so the chatbot works out of the box. Enter your Vision
-  One **AI Guard** and **File Security** API keys in Settings to enable
-  detection. Override the model with `OLLAMA_MODEL` (e.g. `llama3.2:1b` for a
-  faster CPU response) in `.env`.
-- **AI Target Range**: uses the bundled Ollama with `qwen2.5:3b` (tool calling
-  is required). For realistic agent behaviour, point it at a bigger Ollama or a
-  vLLM server (`AI_TARGET_LLM_URL`, `AI_TARGET_MODEL` in `.env`, or the control
-  panel). See `tools/ai-target/README.md`.
+- **TrendAI Vision One AI Guard & File Security** — needs an LLM endpoint
+  (Ollama, vLLM or OpenAI-compatible) set in **Connections → LLM endpoints**,
+  plus your Vision One **AI Guard** and **File Security** API keys to enable
+  detection.
+- **AI Target Range**: uses the LLM endpoint assigned in Connections; it needs
+  a tool-calling model (e.g. `qwen2.5:7b`, `llama3.1:8b`). See
+  `tools/ai-target/README.md`.
 - **Smish Detector** — none. Report password defaults to `sms`
   (`REPORT_PASSWORD` in `.env`). Educational use, controlled environments only.
 

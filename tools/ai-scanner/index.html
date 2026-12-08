@@ -466,7 +466,7 @@
         panel.innerHTML = stepHeader(2, 'Select the AI Target to scan') + `
           <p class="sub">$ Choose which kind of AI target this scan group will test.</p>
           <div class="optlist">
-            ${opt('ollama', 'Local Ollama Model', "A model already pulled into this host's bundled Ollama instance — runs on this box, no external calls.")}
+            ${opt('ollama', 'Ollama model', "A model on the Ollama server set in Holodeck Connections.")}
             ${opt('openai', 'Model Endpoint (OpenAI-compliant)', 'Any external endpoint implementing the OpenAI Chat Completions API (OpenAI, Azure-compat, vLLM, another Ollama host, etc.). You provide the URL, API key, and model ID.')}
             ${opt('custom', 'AI Application Endpoint (Custom)', 'Any external HTTP chatbot/app API. You provide the URL, optional key, and the JSON paths for the prompt (request) and the answer (response).')}
             ${disabled('AWS Bedrock Foundation Model', 'Authenticates via the AWS credential chain. Not wired up in this demo — UI only.')}

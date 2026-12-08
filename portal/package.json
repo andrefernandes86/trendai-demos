@@ -1,16 +1,20 @@
 {
   "name": "trendai-demo-portal",
   "version": "1.5.0",
-  "description": "TrendAI Demo Platform portal — auth gate + demo shortcut hub",
+  "description": "Holodeck — multi-tenant security demos & tooling platform",
   "main": "server.js",
   "type": "commonjs",
   "scripts": {
     "start": "node server.js"
   },
   "dependencies": {
+    "@aws-sdk/client-cloudformation": "^3.682.0",
+    "@aws-sdk/client-sts": "^3.682.0",
     "cookie-parser": "^1.4.6",
     "express": "^4.19.2",
-    "http-proxy-middleware": "^3.0.3"
+    "http-proxy-middleware": "^3.0.3",
+    "pg": "^8.13.1",
+    "ssh2": "^1.16.0"
   },
   "engines": {
     "node": ">=18"

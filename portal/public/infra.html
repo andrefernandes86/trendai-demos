@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Infrastructure · Holodeck</title>
+  <link rel="icon" href="/logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" />
+  <link rel="stylesheet" href="/ui/trendai.css" />
+</head>
+<body data-page="infra">
+  <div class="shell">
+    <aside class="side" id="side" aria-label="Console navigation"></aside>
+    <main class="main">
+      <div class="sysbar"><span>HOLODECK // <b>INFRASTRUCTURE</b></span><span class="sp"></span><span id="egress"></span></div>
+      <header class="page-head">
+        <div>
+          <span class="mono-eyebrow">// deploy demo infrastructure</span>
+          <h1>Labs on your own cloud</h1>
+          <p class="lead">Connect AWS or Proxmox once, then deploy a lab of attack targets on demand, attack it from the console, and tear it down when the demo is over. Credentials stay encrypted inside this workspace. Only the labs listed here can be deployed.</p>
+        </div>
+      </header>
+
+      <section class="section">
+        <div class="section-head"><h2>Lab hosts</h2><span class="muted small">Your machines, managed by the console over SSH. You enter the address and keys; the buttons do the rest.</span></div>
+        <div class="cols-2" style="align-items:stretch">
+          <div class="card">
+            <div style="display:flex;gap:11px;align-items:flex-start"><span class="ib blue" id="keyIc"></span><span style="flex:1;min-width:0"><h3>Console SSH key</h3>
+              <div class="muted small" style="margin-top:3px">Add this line to <span class="mono">~/.ssh/authorized_keys</span> of the SSH user on each lab host. It is unique to this workspace.</div></span></div>
+            <div class="code-blk" id="pubKey" style="margin:0">…</div>
+            <div class="actions"><button class="btn sm" id="copyKey">Copy</button><span class="muted small mono" id="keyFp"></span></div>
+          </div>
+          <div class="card">
+            <div style="display:flex;gap:11px;align-items:flex-start"><span class="ib red" id="agentIc"></span><span style="flex:1;min-width:0"><h3>Vision One agent installer (Linux)</h3>
+              <div class="muted small" style="margin-top:3px">Vision One → Endpoint Inventory → Agent Installer → Linux deployment script. Stored encrypted; its activation token is masked in every transcript.</div></span>
+              <span id="agentState"></span></div>
+            <textarea id="agentScript" class="mono" rows="4" placeholder="Paste the deployment script to set or replace it"></textarea>
+            <div class="actions"><button class="btn sm primary" id="saveAgent">Save installer</button><span class="msg" id="agentMsg"></span></div>
+          </div>
+        </div>
+        <div class="card">
+          <div style="display:flex;gap:11px;align-items:flex-start"><span class="ib blue" id="csIc"></span><span style="flex:1;min-width:0"><h3>Container Security Helm overrides</h3>
+            <div class="muted small" style="margin-top:3px">For the Kubernetes buttons on a lab host. Vision One → Cloud Security → Container Security → Container Inventory → Kubernetes → Add cluster, then copy the <span class="mono">overrides.yaml</span> it shows. Stored encrypted; its keys are masked in every transcript. Order: Install Docker → Install Kubernetes → Install Container Security.</div></span>
+            <span id="csState"></span></div>
+          <textarea id="csYaml" class="mono" rows="4" placeholder="Paste overrides.yaml to set or replace it"></textarea>
+          <div class="actions"><button class="btn sm primary" id="saveCs">Save overrides</button><span class="msg" id="csMsg"></span></div>
+        </div>
+        <form class="card" id="addHost" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end">
+          <label class="field">Name<input name="name" class="mono" placeholder="swp-lab-1" maxlength="40"></label>
+          <label class="field">IP or host name<input name="address" class="mono" placeholder="192.168.1.60" required></label>
+          <label class="field">SSH port<input name="port" class="mono" value="22"></label>
+          <label class="field">SSH user<input name="username" class="mono" placeholder="ubuntu" required></label>
+          <label class="field">Sign in with<select name="authKind" id="authKind"><option value="key">Console key</option><option value="password">Password</option></select></label>
+          <label class="field" id="pwField" hidden>Password<input name="password" type="password" class="mono" autocomplete="off"></label>
+          <div class="actions"><button class="btn primary sm" type="submit">Add lab host</button><span class="msg" id="addMsg"></span></div>
+        </form>
+        <div id="hosts" style="display:flex;flex-direction:column;gap:14px"></div>
+      </section>
+
+      <section class="section">
+        <div class="section-head"><h2>Connections</h2><span class="muted small">Workspace owner or admin can change these</span></div>
+        <div class="cols-2" id="integrations" style="align-items:stretch"></div>
+      </section>
+
+      <section class="section">
+        <div class="section-head"><h2>Lab catalog</h2><span class="muted small">Each lab becomes a target you can pick in the console</span></div>
+        <div class="cols-2" id="catalog" style="align-items:stretch"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-h"><span class="t">Deployed labs</span><span class="h" id="depH"></span></div>
+        <div class="table-wrap"><table class="atk"><thead><tr><th>Lab</th><th>Status</th><th>Targets</th><th>Created</th><th></th></tr></thead><tbody id="deps"></tbody></table></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/demos.js"></script>
+  <script src="/ui/shell.js"></script>
+  <script>
+    (async () => {
+      const s = await TA.boot(); if (!s) return;
+      const { api, esc, icon, toast } = TA;
+      let integ = {}, labs = {}, egress = '';
+      const PROV = { aws: { name: 'Amazon Web Services', ic: 'cloud' }, proxmox: { name: 'Proxmox VE', ic: 'server' } };
+      const statusLight = (st) => ({ ready: 'light', creating: 'light run', deleting: 'light run', failed: 'light bad', deleted: 'light off' }[st] || 'light off');
+
+      const FIELDS = {
+        aws: [['region', 'Region', 'us-east-1'], ['accessKeyId', 'Access key ID', 'AKIA…'], ['secretAccessKey', 'Secret access key', 'paste to set or replace', 'password'], ['sessionToken', 'Session token (optional)', 'only for temporary credentials', 'password']],
+        proxmox: [['url', 'API URL', 'https://pve.lab:8006'], ['node', 'Node', 'pve'], ['tokenId', 'API token ID', 'user@pam!holodeck'], ['tokenSecret', 'Token secret', 'paste to set or replace', 'password']],
+      };
+      const HELP = {
+        aws: 'Use an IAM user or role limited to CloudFormation, EC2 (instances, security groups) and SSM parameter read in one region.',
+        proxmox: 'Create an API token (Datacenter → Permissions → API Tokens) with VM.Clone, VM.Config.*, VM.PowerMgmt, VM.Allocate, VM.Audit and Datastore.AllocateSpace. The template’s cloud-init needs the local storage to allow “Snippets”.',
+      };
+
+      function integCard(kind) {
+        const i = integ[kind] || {};
+        const p = PROV[kind];
+        const summary = i.configured
+          ? (kind === 'aws' ? `Account <span class="mono">${esc(i.account || '?')}</span> · ${esc(i.region)} · key ${esc(i.accessKeyIdHint)}` : `<span class="mono">${esc(i.url)}</span> · node ${esc(i.node)} · ${esc(i.version ? 'PVE ' + i.version : '')}`)
+          : 'Not connected';
+        return `<div class="card" data-kind="${kind}">
+          <div style="display:flex;gap:11px;align-items:flex-start"><span class="ib ${i.configured ? 'ok' : 'blue'}">${icon(p.ic)}</span>
+            <span style="flex:1;min-width:0"><h3>${p.name}</h3><div class="muted small" style="margin-top:3px">${summary}</div></span>
+            ${!i.enabled ? '<span class="chip mono">DISABLED</span>' : i.configured ? '<span class="chip ok mono">CONNECTED</span>' : '<span class="chip mono">NOT SET</span>'}</div>
+          <details ${i.configured ? '' : 'open'}><summary class="muted small" style="cursor:pointer">${i.configured ? 'Change credentials' : 'Connect'}</summary>
+            <form class="integ-form" data-kind="${kind}" style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
+              ${FIELDS[kind].map(([k, l, ph, t]) => `<label class="field">${esc(l)}<input id="${kind}-${k}" name="${k}" type="${t || 'text'}" class="mono" autocomplete="off" placeholder="${esc(ph)}" value="${esc(!t && i[k] ? i[k] : '')}"></label>`).join('')}
+              ${kind === 'proxmox' ? `<label class="check"><input type="checkbox" name="verifyTls" ${i.verifyTls ? 'checked' : ''}> Verify the TLS certificate (off for self-signed)</label>` : ''}
+              <p class="callout">${esc(HELP[kind])}</p>
+              <div class="actions"><button class="btn primary sm" type="submit">${i.configured ? 'Save & test' : 'Connect & test'}</button>
+                ${i.configured ? '<button class="btn sm test-btn" type="button">Test</button><button class="btn sm danger rm-btn" type="button">Remove</button>' : ''}
+                <span class="msg" id="${kind}-msg"></span></div>
+            </form></details></div>`;
+      }
+
+      function labCard(provider, lab) {
+        const ok = integ[provider] && integ[provider].configured;
+        return `<div class="card">
+          <div style="display:flex;gap:11px;align-items:flex-start"><span class="ib red">${icon('target')}</span>
+            <span style="flex:1;min-width:0"><h3>${esc(lab.name)}</h3><div class="muted small" style="margin-top:3px">${esc(lab.summary)}</div></span>
+            <span class="chip mono">${provider.toUpperCase()}</span></div>
+          <div class="chips">${lab.provides.map((x) => `<span class="chip blue mono">${({ struts: 'APACHE STRUTS :8080', vulnapi: 'VULNERABLE API :5000', labhost: 'LAB HOST · SSH' })[x] || esc(x)}</span>`).join('')}<span class="chip mono">${esc(lab.cost)}</span></div>
+          <form class="lab-form" data-provider="${provider}" data-template="${esc(lab.id)}" style="display:flex;flex-direction:column;gap:10px">
+            <label class="field">Lab name<input name="name" class="mono" maxlength="40" value="${provider}-lab-${Math.random().toString(36).slice(2, 6)}"></label>
+            ${lab.params.map((p) => { const showIf = p.showIf ? ` data-show-if="${esc(Object.keys(p.showIf)[0])}=${esc(Object.values(p.showIf)[0])}"` : '';
+              return p.options
+              ? `<label class="field"${showIf}>${esc(p.label)}${p.hint ? `<span class="hint">${esc(p.hint)}</span>` : ''}<select name="${p.key}">${p.options.map((o) => `<option ${o === p.default ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`
+              : `<label class="field"${showIf}>${esc(p.label)}${p.hint ? `<span class="hint">${esc(p.hint)}</span>` : ''}<input name="${p.key}" class="mono" ${p.secret ? 'type="password" autocomplete="off"' : ''} ${p.required ? 'required' : ''} placeholder="${esc(p.placeholder || '')}" value="${p.key === 'allowedCidr' && egress ? esc(egress + '/32') : esc(p.default && !p.options ? p.default : '')}"></label>`; }).join('')}
+            <div class="actions"><button class="btn primary sm" type="submit" ${ok ? '' : 'disabled'}>${icon('cloud', 14)} Deploy</button>
+              ${ok ? '' : `<span class="muted small">Connect ${provider === 'aws' ? 'AWS' : 'Proxmox'} first</span>`}<span class="msg"></span></div>
+          </form></div>`;
+      }
+
+      async function loadAll() {
+        [integ, { labs, egressIp: egress }] = await Promise.all([api('/api/integrations'), api('/api/labs')]);
+        document.getElementById('egress').innerHTML = egress ? `HOST EGRESS <b>${esc(egress)}</b>` : '';
+        document.getElementById('integrations').innerHTML = ['aws', 'proxmox'].map(integCard).join('');
+        document.getElementById('catalog').innerHTML = Object.entries(labs).flatMap(([p, ls]) => ls.map((l) => labCard(p, l))).join('');
+        wire();
+      }
+
+      function wire() {
+        document.querySelectorAll('.integ-form').forEach((f) => {
+          const kind = f.dataset.kind;
+          const msg = document.getElementById(kind + '-msg');
+          f.addEventListener('submit', async (e) => {
+            e.preventDefault(); msg.className = 'msg'; msg.textContent = 'Signing in…';
+            const body = Object.fromEntries(new FormData(f).entries());
+            if (kind === 'proxmox') body.verifyTls = !!f.querySelector('[name=verifyTls]').checked;
+            try { const r = await api('/api/integrations/' + kind, { method: 'PUT', body }); toast(r.test.message); await loadAll(); }
+            catch (err) { msg.className = 'msg error'; msg.textContent = err.message; }
+          });
+          const t = f.querySelector('.test-btn');
+          if (t) t.addEventListener('click', async () => { msg.className = 'msg'; msg.textContent = 'Testing…'; const r = await api(`/api/integrations/${kind}/test`, { method: 'POST' }); msg.className = 'msg ' + (r.ok ? 'ok' : 'error'); msg.textContent = r.message; });
+          const rm = f.querySelector('.rm-btn');
+          if (rm) rm.addEventListener('click', async () => {
+            if (rm.dataset.armed !== '1') { rm.dataset.armed = '1'; rm.textContent = 'Click again to remove'; setTimeout(() => { rm.dataset.armed = ''; rm.textContent = 'Remove'; }, 4000); return; }
+            await api('/api/integrations/' + kind, { method: 'DELETE' }); toast('Removed'); await loadAll();
+          });
+        });
+        // Fields that only apply to one choice (e.g. static IP settings).
+        document.querySelectorAll('.lab-form').forEach((f) => {
+          const sync = () => f.querySelectorAll('[data-show-if]').forEach((el) => {
+            const [k, v] = el.dataset.showIf.split('='); const src = f.querySelector(`[name="${k}"]`);
+            el.hidden = !src || src.value !== v; el.querySelectorAll('input,select').forEach((i) => { i.disabled = el.hidden; });
+          });
+          f.addEventListener('change', sync); sync();
+        });
+        document.querySelectorAll('.lab-form').forEach((f) => f.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const msg = f.querySelector('.msg'); msg.className = 'msg'; msg.textContent = 'Starting…';
+          const { name, ...params } = Object.fromEntries(new FormData(f).entries());
+          try { await api('/api/labs/deploy', { method: 'POST', body: { provider: f.dataset.provider, template: f.dataset.template, name, params } }); msg.textContent = ''; toast('Deploying — this takes a few minutes'); loadDeps(); setTimeout(loadHosts, 1000); }
+          catch (err) { msg.className = 'msg error'; msg.textContent = err.message; loadDeps(); }
+        }));
+      }
+
+      let depTimer = null; let depPolling = false;
+      async function loadDeps() {
+        const d = await api('/api/labs/deployments');
+        const live = d.deployments.filter((x) => x.status !== 'deleted');
+        document.getElementById('depH').textContent = live.length ? `${live.length} active` : '';
+        document.getElementById('deps').innerHTML = d.deployments.length ? d.deployments.map((x) => {
+          const o = x.outputs || {};
+          const targets = x.status === 'ready' ? [o.strutsUrl && `<span class="mono">${esc(o.strutsUrl)}</span> <span class="muted">struts</span>`, o.vulnApiUrl && `<span class="mono">${esc(o.vulnApiUrl)}</span> <span class="muted">api</span>`, o.sshUser && `<span class="mono">ssh ${esc(o.sshUser)}@${esc(o.publicIp)}</span> <span class="muted">lab host</span>`].filter(Boolean).join('<br>') : '<span class="muted">—</span>';
+          return `<tr><td><div class="nm">${esc(x.name)}</div><div class="meta">${esc(x.provider)} · ${esc(x.template)}${o.hostname ? ' · host ' + esc(o.hostname) : ''}</div></td>
+            <td><span class="${statusLight(x.status)}"></span> <span class="mono" style="font-size:12px">${esc(x.status.toUpperCase())}</span><div class="meta" style="max-width:340px;white-space:normal">${esc(x.message || '')}</div></td>
+            <td class="tgt">${targets}</td>
+            <td class="tgt">${new Date(x.created_at).toLocaleString()}<br><span style="color:var(--label)">${esc(x.requested_by || '')}</span></td>
+            <td style="text-align:right;white-space:nowrap">${x.status === 'ready' ? `<a class="btn sm" href="/">${icon('bolt', 13)} Attack it</a> ` : ''}${x.status !== 'deleted' && x.status !== 'deleting' ? `<button class="btn sm danger" data-del="${esc(x.id)}">Tear down</button>` : ''}</td></tr>`;
+        }).join('') : '<tr><td colspan="5" class="empty">No labs yet. Connect a provider and deploy one from the catalog.</td></tr>';
+        document.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+          if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Confirm tear down'; setTimeout(() => { b.dataset.armed = ''; b.textContent = 'Tear down'; }, 4000); return; }
+          try { await api('/api/labs/deployments/' + b.dataset.del, { method: 'DELETE' }); toast('Tearing down'); loadDeps(); } catch (err) { toast(err.message); }
+        }));
+        clearTimeout(depTimer);
+        const busy = d.deployments.some((x) => ['creating', 'deleting'].includes(x.status));
+        if (depPolling && !busy) loadHosts().catch(() => {}); // a created VM was just added (or removed) as a lab host
+        depPolling = busy;
+        if (busy) depTimer = setTimeout(loadDeps, 8000);
+      }
+
+      // ---------------- lab hosts ----------------
+      let ACTIONS = {}; let jobTimer = null; const openJob = {};
+      const ORDER = ['check', 'install-docker', 'deploy-targets', 'install-agent', 'agent-status', 'start-targets', 'stop-targets', 'remove-targets'];
+      const K8S_ORDER = ['install-k8s', 'install-container-security', 'k8s-status', 'remove-container-security', 'remove-k8s'];
+      const RELOAD = ['check', 'deploy-targets', 'remove-targets', 'install-agent', 'install-k8s', 'remove-k8s', 'install-container-security', 'remove-container-security'];
+      const stLight = (st) => ({ done: 'light', running: 'light run', warn: 'light warn', error: 'light bad' }[st] || 'light off');
+      document.getElementById('keyIc').innerHTML = icon('key'); document.getElementById('agentIc').innerHTML = icon('shield'); document.getElementById('csIc').innerHTML = icon('server');
+
+      async function loadKeys() {
+        const [k, a, cs] = await Promise.all([api('/api/labhosts/ssh-key'), api('/api/labhosts/agent-installer'), api('/api/labhosts/container-security')]);
+        document.getElementById('csState').innerHTML = cs.set ? `<span class="chip ok mono">SAVED · ${cs.lines} LINES</span>` : '<span class="chip mono">NOT SET</span>';
+        document.getElementById('pubKey').textContent = k.publicKey;
+        document.getElementById('keyFp').textContent = k.fingerprint;
+        document.getElementById('agentState').innerHTML = a.set ? `<span class="chip ok mono">SAVED · ${a.lines} LINES</span>` : '<span class="chip mono">NOT SET</span>';
+      }
+      document.getElementById('copyKey').onclick = async () => {
+        const t = document.getElementById('pubKey').textContent;
+        try { await navigator.clipboard.writeText(t); toast('Copied'); } catch (_) { const r = document.createRange(); r.selectNodeContents(document.getElementById('pubKey')); getSelection().removeAllRanges(); getSelection().addRange(r); toast('Selected: press Ctrl+C'); }
+      };
+      document.getElementById('saveAgent').onclick = async () => {
+        const m = document.getElementById('agentMsg'); m.className = 'msg';
+        try { await api('/api/labhosts/agent-installer', { method: 'PUT', body: { linux: document.getElementById('agentScript').value } }); document.getElementById('agentScript').value = ''; m.className = 'msg ok'; m.textContent = 'Saved'; loadKeys(); }
+        catch (e) { m.className = 'msg error'; m.textContent = e.message; }
+      };
+      document.getElementById('saveCs').onclick = async () => {
+        const m = document.getElementById('csMsg'); m.className = 'msg';
+        try { await api('/api/labhosts/container-security', { method: 'PUT', body: { overrides: document.getElementById('csYaml').value } }); document.getElementById('csYaml').value = ''; m.className = 'msg ok'; m.textContent = 'Saved'; loadKeys(); }
+        catch (e) { m.className = 'msg error'; m.textContent = e.message; }
+      };
+      document.getElementById('authKind').onchange = (e) => { document.getElementById('pwField').hidden = e.target.value !== 'password'; };
+      document.getElementById('addHost').onsubmit = async (e) => {
+        e.preventDefault(); const m = document.getElementById('addMsg'); m.className = 'msg'; m.textContent = '';
+        const b = Object.fromEntries(new FormData(e.target).entries());
+        try { const h = await api('/api/labhosts', { method: 'POST', body: b }); e.target.reset(); document.getElementById('pwField').hidden = true; await loadHosts(); runAction(h.id, 'check'); }
+        catch (err) { m.className = 'msg error'; m.textContent = err.message; }
+      };
+
+      function hostCard(h) {
+        const f = h.facts || {};
+        const facts = [['host', f.hostname], ['os', f.os], ['docker', f.docker], ['agent', f.agent], ['targets', f.targets != null ? (f.targets ? `${f.targets} running` : 'none') : ''], ['k8s', f.k8s], ['cs', f.containerSecurity], ['host key', f.hostKey]]
+          .filter(([, v]) => v).map(([k, v]) => `<span style="color:var(--muted)">${k.padEnd(8, ' ')}</span> ${esc(v)}`).join('<br>');
+        const btn = (a) => `<button class="btn sm${['install-agent', 'deploy-targets', 'install-k8s', 'install-container-security'].includes(a) ? ' primary' : ''}" data-act="${a}" title="${esc((ACTIONS[a] || {}).what || '')}">${esc((ACTIONS[a] || {}).label || a)}</button>`;
+        const via = h.provider === 'proxmox' ? ' · <span class="chip blue mono">CREATED BY CONSOLE</span>' : '';
+        const agentChip = f.agent === 'running' ? '<span class="chip ok mono">AGENT RUNNING</span>' : f.agent === 'installed' ? '<span class="chip blue mono">AGENT INSTALLED</span>' : f.agent ? '<span class="chip warn mono">NO AGENT</span>' : '';
+        return `<div class="panel" data-host="${esc(h.id)}">
+          <div class="panel-h"><span class="t"><span class="${h.status === 'reachable' ? 'light' : h.status === 'unreachable' ? 'light bad' : 'light off'}"></span>&nbsp; ${esc(h.name)}</span>
+            <span class="h">${esc(h.username)}@${esc(h.address)}:${esc(h.port)} · ${h.auth_kind === 'password' ? 'password' : 'console key'} ${agentChip}${f.k8s === 'running' ? ' <span class="chip blue mono">K8S</span>' : ''}${f.containerSecurity === 'running' ? ' <span class="chip ok mono">CONTAINER SECURITY</span>' : ''}${via}</span></div>
+          <div class="panel-b" style="display:flex;flex-wrap:wrap;gap:16px">
+            <div class="mono" style="flex:1 1 280px;font-size:12px;line-height:1.75;color:var(--text-2);min-width:0;overflow-wrap:anywhere">${facts || '<span style="color:var(--muted)">Press Check connection.</span>'}</div>
+            <div style="flex:2 1 420px;display:flex;flex-direction:column;gap:10px;min-width:0">
+              <div><div class="nav-label" style="padding:0 0 6px">Server &amp; workload</div><div style="display:flex;flex-wrap:wrap;gap:8px">${ORDER.map(btn).join('')}</div></div>
+              <div><div class="nav-label" style="padding:0 0 6px">Kubernetes &amp; Container Security</div><div style="display:flex;flex-wrap:wrap;gap:8px">${K8S_ORDER.map(btn).join('')}</div></div>
+              <div><button class="btn sm danger" data-rm="1">Remove host</button></div>
+            </div>
+          </div>
+          <div class="job" id="job-${esc(h.id)}"></div>
+        </div>`;
+      }
+
+      async function loadHosts() {
+        const d = await api('/api/labhosts');
+        ACTIONS = d.actions;
+        const box = document.getElementById('hosts');
+        box.innerHTML = d.hosts.length ? d.hosts.map(hostCard).join('') : '<div class="empty">No lab hosts yet. Authorize the console key on a VM, then add it above.</div>';
+        box.querySelectorAll('[data-host]').forEach((el) => {
+          const id = el.dataset.host;
+          el.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => runAction(id, b.dataset.act));
+          const rm = el.querySelector('[data-rm]');
+          rm.onclick = async () => { if (rm.dataset.armed !== '1') { rm.dataset.armed = '1'; rm.textContent = 'Click again to remove'; setTimeout(() => { rm.dataset.armed = ''; rm.textContent = 'Remove host'; }, 4000); return; } await api('/api/labhosts/' + id, { method: 'DELETE' }); loadHosts(); };
+          if (openJob[id]) showJob(id, openJob[id]);
+        });
+      }
+
+      async function runAction(hostId, action) {
+        try { const j = await api(`/api/labhosts/${hostId}/actions/${action}`, { method: 'POST' }); openJob[hostId] = j.id; showJob(hostId, j.id); }
+        catch (e) { toast(e.message); }
+      }
+
+      async function showJob(hostId, jobId) {
+        const el = document.getElementById('job-' + hostId); if (!el) return;
+        const j = await api('/api/labhosts/jobs/' + jobId);
+        const label = (ACTIONS[j.action] || {}).label || j.action;
+        el.innerHTML = `<div style="border-top:1px solid var(--base-700);padding:12px 16px">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px"><span class="${stLight(j.status)}"></span><b style="font-size:13px">${esc(label)}</b>
+            <span class="mono" style="font-size:11px;color:var(--muted)">${esc(j.status.toUpperCase())} · ${esc(j.requested_by || '')} · ${new Date(j.created_at).toLocaleTimeString()}</span></div>
+          ${(j.steps || []).map((s) => `<div class="tx"><div class="tx-h"><span class="${stLight(s.status)}"></span>&nbsp; ${esc(s.title)}${s.code != null ? ` · exit ${s.code}` : ''}${s.ms != null ? ` · ${s.ms} ms` : ''}</div>
+            <pre class="tx-cmd">$ ${esc(s.cmd || '')}</pre>${s.out != null ? `<pre class="tx-out">${esc(s.out)}</pre>` : ''}</div>`).join('')}</div>`;
+        if (j.status === 'running') { clearTimeout(jobTimer); jobTimer = setTimeout(() => showJob(hostId, jobId), 1500); }
+        else if (RELOAD.includes(j.action)) { setTimeout(loadHosts, 300); }
+      }
+
+      await loadAll();
+      await loadDeps();
+      await loadKeys().catch((e) => toast(e.message));
+      await loadHosts().catch((e) => toast(e.message));
+    })();
+  </script>
+</body>
+</html>

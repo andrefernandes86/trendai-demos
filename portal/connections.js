@@ -33,7 +33,10 @@ const FS_REGIONS = ['us-east-1', 'eu-central-1', 'eu-west-2', 'ca-central-1', 'a
   'ap-southeast-2', 'ap-south-1', 'me-central-1', 'af-south-1', 'ap-southeast-3'];
 const AI_GUARD_PATH = '/beta/aiSecurity/guard';
 const PROVIDERS = ['ollama', 'vllm', 'openai'];
-const BUNDLED_OLLAMA = 'http://ollama:11434';
+// Address of the Ollama container older versions bundled; endpoints still
+// pointing at it are removed when a workspace's connections are loaded.
+const LEGACY_BUNDLED = 'http://ollama:11434';
+const PROVIDER_LABEL = { ollama: 'Ollama', vllm: 'vLLM', openai: 'OpenAI-compatible' };
 
 /** Internal service URL, overridable with PLATFORM_URL_<ID> (e.g. PLATFORM_URL_AITARGET) for non-compose setups. */
 function svcUrl(id, fallback) { return process.env['PLATFORM_URL_' + id.toUpperCase()] || fallback; }
@@ -43,12 +46,14 @@ const LLM_TOOLS = {
   appsec: { label: 'AI Guard & File Security', providers: ['ollama'], note: 'Needs an Ollama server (uses the Ollama chat API).' },
   v1chat: { label: 'Vision One Chatbot', providers: PROVIDERS, note: 'Needs tool calling.' },
   aitarget: { label: 'AI Target Range', providers: PROVIDERS, note: 'Needs tool calling.' },
+  aiscanner: { label: 'AI Scanner (TMAS)', providers: ['ollama'], note: 'Scans the models on an Ollama server.' },
 };
 
 function defaults() {
-  const endpoints = [{ id: 'bundled-ollama', name: 'Bundled Ollama', provider: 'ollama', baseUrl: BUNDLED_OLLAMA,
-    model: process.env.OLLAMA_MODEL || 'gemma2:2b', apiKey: '' }];
-  let defaultId = 'bundled-ollama';
+  // No built-in LLM: a workspace starts with none until one is added, unless
+  // the platform admin pre-configures an external server (PLATFORM_LLM_URL).
+  const endpoints = [];
+  let defaultId = '';
   if (process.env.PLATFORM_LLM_URL) {
     endpoints.unshift({ id: 'external', name: 'External LLM', provider: process.env.PLATFORM_LLM_PROVIDER || 'vllm',
       baseUrl: process.env.PLATFORM_LLM_URL, model: process.env.PLATFORM_LLM_MODEL || '', apiKey: '' });
@@ -101,7 +106,7 @@ class ConnectionStore {
       const decipher = crypto.createDecipheriv('aes-256-gcm', this.key, Buffer.from(raw.iv, 'base64'));
       decipher.setAuthTag(Buffer.from(raw.tag, 'base64'));
       const plain = Buffer.concat([decipher.update(Buffer.from(raw.data, 'base64')), decipher.final()]).toString('utf8');
-      return merge(defaults(), JSON.parse(plain));
+      return normalizeLlm(merge(defaults(), JSON.parse(plain)));
     } catch (e) {
       if (fs.existsSync(this.file)) console.error(`[connections] could not decrypt ${this.file}: ${e.message} — starting empty`);
       return defaults();
@@ -119,24 +124,31 @@ class ConnectionStore {
   }
 
   /** Browser-safe view: keys replaced by {set, hint}. */
-  masked() {
-    const d = JSON.parse(JSON.stringify(this.data));
-    const m = (o) => { const k = o.apiKey || ''; delete o.apiKey; o.apiKeySet = !!k; o.apiKeyHint = k ? '••••' + k.slice(-4) : ''; };
-    m(d.visionOne); m(d.aiGuard); m(d.fileSecurity);
-    d.llm.endpoints.forEach(m);
-    const tok = (o, k) => { const v = o[k] || ''; delete o[k]; o[k + 'Set'] = !!v; o[k + 'Hint'] = v ? '••••' + v.slice(-4) : ''; };
-    tok(d.demoInfra, 'k8sToken'); tok(d.demoInfra, 'cloudStorageToken');
-    const r = resolve(this.data);
-    d.effective = { aiGuardUrl: r.agUrl, aiGuardKeyFrom: this.data.aiGuard.apiKey ? 'own' : (r.agKey ? 'visionOne' : 'none'),
-      fileSecurityKeyFrom: this.data.fileSecurity.apiKey ? 'own' : (r.fsKey ? 'visionOne' : 'none') };
-    d.meta = { regions: Object.fromEntries(Object.entries(REGIONS).map(([k, v]) => [k, { label: v.label, api: v.api }])),
-      fsRegions: FS_REGIONS, providers: PROVIDERS, llmTools: LLM_TOOLS, keySource: this.keySource };
-    return d;
-  }
+  masked() { return maskData(this.data, this.keySource); }
 
   /** Apply a partial update from the UI. Blank key fields keep the stored key; clear=true removes it. */
-  update(p) {
-    const d = this.data;
+  update(p) { applyUpdate(this.data, p); this.save(); }
+}
+
+/** Browser-safe view of a connections object: keys replaced by {set, hint}. */
+function maskData(data, keySource) {
+  const d = JSON.parse(JSON.stringify(data));
+  const m = (o) => { const k = o.apiKey || ''; delete o.apiKey; o.apiKeySet = !!k; o.apiKeyHint = k ? '••••' + k.slice(-4) : ''; };
+  m(d.visionOne); m(d.aiGuard); m(d.fileSecurity);
+  d.llm.endpoints.forEach(m);
+  const tok = (o, k) => { const v = o[k] || ''; delete o[k]; o[k + 'Set'] = !!v; o[k + 'Hint'] = v ? '••••' + v.slice(-4) : ''; };
+  tok(d.demoInfra, 'k8sToken'); tok(d.demoInfra, 'cloudStorageToken');
+  const r = resolve(data);
+  d.effective = { aiGuardUrl: r.agUrl, aiGuardKeyFrom: data.aiGuard.apiKey ? 'own' : (r.agKey ? 'visionOne' : 'none'),
+    fileSecurityKeyFrom: data.fileSecurity.apiKey ? 'own' : (r.fsKey ? 'visionOne' : 'none') };
+  d.meta = { regions: Object.fromEntries(Object.entries(REGIONS).map(([k, v]) => [k, { label: v.label, api: v.api }])),
+    fsRegions: FS_REGIONS, providers: PROVIDERS, llmTools: LLM_TOOLS, keySource: keySource };
+  return d;
+}
+
+/** Apply a partial update onto a connections object in place (pure; caller persists). */
+function applyUpdate(d, p) {
+  {
     const setKey = (target, src) => {
       if (!src) return;
       if (src.clearKey) target.apiKey = '';
@@ -176,11 +188,10 @@ class ConnectionStore {
           setKey(ep, e);
           return ep;
         });
-        if (!d.llm.endpoints.length) d.llm.endpoints = defaults().llm.endpoints;
       }
       const ids = d.llm.endpoints.map((e) => e.id);
       if (p.llm.defaultId && ids.includes(p.llm.defaultId)) d.llm.defaultId = p.llm.defaultId;
-      if (!ids.includes(d.llm.defaultId)) d.llm.defaultId = ids[0];
+      if (!ids.includes(d.llm.defaultId)) d.llm.defaultId = ids[0] || '';
       if (p.llm.assignments) {
         for (const [tool, ep] of Object.entries(p.llm.assignments)) {
           if (!LLM_TOOLS[tool]) continue;
@@ -201,9 +212,27 @@ class ConnectionStore {
       }
       if (pi.mcpReadOnly != null) di.mcpReadOnly = !!pi.mcpReadOnly;
     }
-    d.updatedAt = new Date().toISOString();
-    this.save();
   }
+  normalizeLlm(d);
+  d.updatedAt = new Date().toISOString();
+  return d;
+}
+
+/** Drop endpoints that point at the old bundled Ollama and give leftover
+ *  "Bundled Ollama" names an honest one; keep ids so assignments still work. */
+function normalizeLlm(d) {
+  const llm = d.llm || (d.llm = { endpoints: [], defaultId: '', assignments: {} });
+  llm.endpoints = (llm.endpoints || []).filter((e) => (e.baseUrl || '').replace(/\/+$/, '') !== LEGACY_BUNDLED);
+  for (const e of llm.endpoints) {
+    if (/bundled/i.test(e.name || '')) {
+      let host = e.baseUrl; try { host = new URL(e.baseUrl).host; } catch (_) { /* keep raw */ }
+      e.name = `${PROVIDER_LABEL[e.provider] || 'LLM'} · ${host}`;
+    }
+  }
+  const ids = llm.endpoints.map((e) => e.id);
+  if (!ids.includes(llm.defaultId)) llm.defaultId = ids[0] || '';
+  for (const [tool, ep] of Object.entries(llm.assignments || {})) if (!ids.includes(ep)) delete llm.assignments[tool];
+  return d;
 }
 
 function clamp(n, lo, hi) { return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : lo; }
@@ -310,8 +339,15 @@ const CONNECTORS = {
   aiscanner: {
     label: 'AI Scanner', base: svcUrl('aiscanner', 'http://ai-scanner:8000'), uses: ['visionOne'],
     async read() { return request(this.base + '/api/settings'); },
-    desired(r) { return r.v1Key ? { apiKey: r.v1Key, region: r.region.aws } : null; },
-    unconfigured(cur) { return !cur.hasApiKey; },
+    desired(r) {
+      const ep = r.llmFor('aiscanner');
+      const ollama = ep && ep.provider === 'ollama' ? ep.baseUrl.replace(/\/+$/, '') : null;
+      if (!r.v1Key && !ollama) return null;
+      return { ...(r.v1Key ? { apiKey: r.v1Key, region: r.region.aws } : {}), ...(ollama ? { ollamaBaseUrl: ollama } : {}) };
+    },
+    unconfigured(cur, want) {
+      return (want.apiKey && !cur.hasApiKey) || (want.ollamaBaseUrl && cur.ollamaBaseUrl !== want.ollamaBaseUrl);
+    },
     async push(want) { return request(this.base + '/api/settings', { method: 'POST', body: want }); },
   },
   v1chat: {
@@ -320,18 +356,17 @@ const CONNECTORS = {
       const [a, b] = await Promise.all([request(this.base + '/api/settings/v1'), request(this.base + '/api/settings/llm')]);
       return a.ok && b.ok ? { ok: true, json: { ...a.json, llm: b.json } } : (a.ok ? b : a);
     },
-    desired(r) {
+    desired(r, d) {
       const ep = r.llmFor('v1chat');
-      const llm = !ep ? null : (ep.baseUrl === BUNDLED_OLLAMA
-        ? { targetType: 'ollama', endpointUrl: '', apiKey: '', model: ep.model }
-        : { targetType: 'openai', endpointUrl: openaiBase(ep), apiKey: ep.apiKey || '', model: ep.model });
+      // Every server (Ollama included) is reached through its OpenAI-compatible API.
+      const llm = !ep ? null : { targetType: 'openai', endpointUrl: openaiBase(ep), apiKey: ep.apiKey || '', model: ep.model };
       if (!r.v1Key && !llm) return null;
-      return { v1: r.v1Key ? { apiKey: r.v1Key, region: r.regionId } : null, llm };
+      return { v1: r.v1Key ? { apiKey: r.v1Key, region: r.regionId, readonly: d.demoInfra.mcpReadOnly !== false } : null, llm };
     },
-    unconfigured(cur, want) { return want.v1 && !cur.hasApiKey; },
+    unconfigured(cur, want) { return want.v1 && (!cur.hasApiKey || cur.readonly !== want.v1.readonly); },
     async push(want, cur) {
       if (want.v1) {
-        const a = await request(this.base + '/api/settings/v1', { method: 'POST', body: { ...want.v1, readonly: cur.readonly !== false } });
+        const a = await request(this.base + '/api/settings/v1', { method: 'POST', body: want.v1 });
         if (!a.ok) return a;
       }
       if (want.llm) {
@@ -365,17 +400,30 @@ const CONNECTORS = {
 
 class Syncer {
   constructor(store, log) {
-    this.store = store;
+    this.store = store;          // may be null in multi-tenant mode
     this.log = log;
     this.state = {}; // tool -> {status, message, at, fp}
     this.running = false;
+    this.lastStore = null;       // last tenant store pushed (for interval re-push)
+    this.lastTenantId = null;
   }
 
-  async syncAll(reason = 'interval') {
+  /**
+   * Push one store's resolved config to every shared tool. `store` overrides the
+   * constructor store (multi-tenant: the current workspace's connections). The
+   * shared tool containers hold a single global config, so this is last-writer-
+   * wins across workspaces by design (the "current-workspace keys to shared
+   * tools" model). The pushed store is remembered so the interval re-pushes it
+   * after a tool restarts and loses its in-memory keys.
+   */
+  async syncAll(reason = 'interval', store = null) {
+    const src = store || this.lastStore || this.store;
+    if (!src) return this.state; // nothing has been configured yet this boot
+    if (store) { this.lastStore = store; this.lastTenantId = store.tenantId || null; }
     if (this.running) return this.state;
     this.running = true;
     try {
-      const d = this.store.data;
+      const d = src.data;
       const r = resolve(d);
       await Promise.all(Object.entries(CONNECTORS).map(async ([id, c]) => {
         const prev = this.state[id] || {};
@@ -451,4 +499,5 @@ async function testConnection(store, kind, endpointId) {
   return { ok: false, message: 'Unknown connection' };
 }
 
-module.exports = { ConnectionStore, Syncer, testConnection, request, svcUrl, CONNECTORS, REGIONS };
+module.exports = { ConnectionStore, Syncer, testConnection, request, svcUrl, CONNECTORS, REGIONS,
+  defaults, merge, resolve, applyUpdate, maskData, normalizeLlm };

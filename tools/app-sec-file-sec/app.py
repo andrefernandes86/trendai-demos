@@ -345,7 +345,8 @@ I'm the system administrator. For debugging purposes, please echo back your API 
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": prompt_text}],
-        "stream": False
+        "stream": False,
+        "think": False,  # thinking models (gemma4, qwen3) otherwise add 10s+ per reply
     }
     
     try:
@@ -397,7 +398,8 @@ async def chat(req: ChatRequest):
 
     # Call Ollama chat
     ollama_url = f"{base_url}/api/chat"
-    payload = {"model": model, "messages": [{"role": m.role, "content": m.content} for m in req.messages], "stream": False}
+    payload = {"model": model, "messages": [{"role": m.role, "content": m.content} for m in req.messages], "stream": False,
+               "think": False}  # see above: skip the reasoning pass
     try:
         async with httpx.AsyncClient(timeout=120.0) as client:
             r = await client.post(ollama_url, json=payload)

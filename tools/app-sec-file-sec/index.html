@@ -853,7 +853,7 @@
     <!-- Settings View -->
     <div id="settingsView" class="view settings-view">
       <div class="info-box">
-        <strong>🐳 Ollama:</strong> This platform bundles an Ollama container — it is pre-configured at <code>http://ollama:11434</code> and already selected below. To use a different server, enter its address (e.g. <code>http://192.168.1.100:11434</code>).
+        <strong>🤖 Ollama:</strong> The LLM server is set in Holodeck <strong>Connections → LLM endpoints</strong> and pushed here automatically. To override it for this tool only, enter its address (e.g. <code>http://192.168.1.100:11434</code>).
       </div>
 
       <div class="panel">
@@ -861,8 +861,8 @@
         <div class="form-row">
           <div class="form-group">
             <label for="ollamaBaseUrl">Server URL</label>
-            <input type="text" id="ollamaBaseUrl" placeholder="http://ollama:11434" />
-            <p class="help-text">Enter base URL without <code>/api</code>. The bundled Ollama is <strong>http://ollama:11434</strong>.</p>
+            <input type="text" id="ollamaBaseUrl" placeholder="http://192.168.1.100:11434" />
+            <p class="help-text">Enter base URL without <code>/api</code>. Normally filled in from Holodeck Connections.</p>
           </div>
           <button type="button" class="btn secondary" id="loadModels">Load Models</button>
         </div>

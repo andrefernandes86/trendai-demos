@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Services &amp; health · TrendAI Demo Platform</title>
+  <title>Services &amp; health · Holodeck</title>
   <link rel="icon" href="/logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" />
@@ -59,7 +59,7 @@
       const { esc, api } = TA;
       if (!(await TA.boot())) return;
       const $ = (id) => document.getElementById(id);
-      const PROFILES = [['core', 'Portal and every tool', true], ['local-llm', 'Bundled Ollama on this host', false]];
+      const PROFILES = [['core', 'Portal and every tool', true], ['attack-sim', 'Struts target and network replay', false]];
 
       async function load() {
         $('refresh').disabled = true;

@@ -1,4 +1,4 @@
-/* TrendAI Demo Center — guided-first flow helpers.
+/* Holodeck — guided-first flow helpers.
  * Load after /center.js and /demos.js. No sidebar; pages build their own top bar.
  */
 (function () {
@@ -6,9 +6,10 @@
 
   async function guard() {
     let s;
-    try { s = await (await fetch('/api/session')).json(); } catch (_) { location.href = '/login'; return null; }
-    if (!s.authenticated) { location.href = '/login'; return null; }
-    if (s.mustChangePassword) { location.href = '/change-password'; return null; }
+    try { s = await (await fetch('/api/session')).json(); } catch (_) { location.href = '/signin'; return null; }
+    if (!s.authenticated) { location.href = '/signin'; return null; }
+    if (!s.hasWorkspace) { location.href = '/pending'; return null; }
+    try { mountAccount(s); } catch (_) { /* non-fatal */ }
     return s;
   }
 
@@ -16,10 +17,76 @@
     const init = { ...opts, headers: { ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...(opts.headers || {}) } };
     if (init.body && typeof init.body !== 'string') init.body = JSON.stringify(init.body);
     const r = await fetch(path, init);
-    if (r.status === 401) { location.href = '/login'; throw new Error('Not signed in'); }
+    if (r.status === 401) { location.href = '/signin'; throw new Error('Not signed in'); }
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || d.detail || `HTTP ${r.status}`);
     return d;
+  }
+
+  // Account + workspace-switcher menu, injected into whatever top bar the page
+  // already renders (into header.topbar .right, else a floating corner chip).
+  let accountMounted = false;
+  async function mountAccount(session) {
+    if (accountMounted) return; accountMounted = true;
+    if (!document.getElementById('tg-acct-css')) {
+      const st = document.createElement('style'); st.id = 'tg-acct-css';
+      st.textContent = `
+        .tg-acct{position:relative;display:inline-flex}
+        .tg-acct-btn{display:inline-flex;align-items:center;gap:8px;padding:5px 10px;border:1px solid var(--border,#e5e7eb);border-radius:999px;background:#fff;cursor:pointer;font:inherit;font-size:13px;color:var(--body,#1f2937)}
+        .tg-acct-btn:hover{border-color:var(--red,#d71920)}
+        .tg-ava{width:22px;height:22px;border-radius:50%;background:var(--red,#d71920);color:#fff;display:grid;place-items:center;font-size:11px;font-weight:700;overflow:hidden}
+        .tg-ava img{width:100%;height:100%;object-fit:cover}
+        .tg-menu{position:absolute;top:calc(100% + 8px);right:0;min-width:248px;background:#fff;border:1px solid var(--border,#e5e7eb);border-radius:14px;box-shadow:0 18px 50px rgba(15,23,42,.18);padding:8px;z-index:9999;display:none}
+        .tg-menu.open{display:block}
+        .tg-menu .hd{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted,#6b7280);padding:8px 10px 4px}
+        .tg-menu a,.tg-menu button.item{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:8px 10px;border-radius:9px;color:var(--body,#1f2937);text-decoration:none;font-size:13.5px;border:0;background:none;cursor:pointer;font:inherit}
+        .tg-menu a:hover,.tg-menu button.item:hover{background:#f6f7f9}
+        .tg-menu .ws{justify-content:space-between}
+        .tg-menu .ws .cur{color:var(--red,#d71920);font-size:12px}
+        .tg-sep{height:1px;background:var(--border,#eef0f3);margin:6px 2px}
+        .tg-acct-float{position:fixed;top:12px;right:16px;z-index:9999}`;
+      document.head.appendChild(st);
+    }
+    let me = { workspaces: [] };
+    try { me = await api('/api/me'); } catch (_) {}
+    const wrap = document.createElement('div');
+    wrap.className = 'tg-acct';
+    const initials = (session.login || '?').slice(0, 2).toUpperCase();
+    const ava = session.avatar ? `<img src="${esc(session.avatar)}" alt="">` : esc(initials);
+    const cur = me.workspaces.find((w) => w.current) || me.workspaces[0] || {};
+    const wsList = me.workspaces.map((w) => w.current
+      ? `<div class="item ws"><span>${esc(w.name)}</span><span class="cur">current</span></div>`
+      : (w.status === 'active'
+          ? `<button class="item ws" data-ws="${esc(w.id)}"><span>${esc(w.name)}</span><span class="cur" style="color:var(--muted,#6b7280)">switch</span></button>`
+          : `<div class="item ws"><span style="opacity:.6">${esc(w.name)}</span><span class="cur" style="color:var(--muted,#6b7280)">${esc(w.status)}</span></div>`)).join('');
+    wrap.innerHTML = `
+      <button class="tg-acct-btn" id="tg-acct-toggle" aria-haspopup="true" aria-expanded="false">
+        <span class="tg-ava">${ava}</span><span>${esc(session.login || 'account')}</span>${icon('arrow', 14)}
+      </button>
+      <div class="tg-menu" id="tg-acct-menu" role="menu">
+        <div class="hd">Workspace${cur.name ? ' · ' + esc(cur.name) : ''}</div>
+        ${wsList || '<div class="item" style="opacity:.6">No workspaces</div>'}
+        <div class="tg-sep"></div>
+        <a href="/connections">Connections (keys & LLMs)</a>
+        <a href="/workspace">Account &amp; workspaces</a>
+        ${session.isOwner ? '<a href="/trendai">Service provider panel</a>' : ''}
+        <div class="tg-sep"></div>
+        <button class="item" id="tg-signout">Sign out</button>
+      </div>`;
+    const host = document.querySelector('header.topbar .right');
+    if (host) { host.style.display = 'inline-flex'; host.style.alignItems = 'center'; host.style.gap = '14px'; host.appendChild(wrap); }
+    else { wrap.classList.add('tg-acct-float'); document.body.appendChild(wrap); }
+    const btn = wrap.querySelector('#tg-acct-toggle');
+    const menu = wrap.querySelector('#tg-acct-menu');
+    btn.addEventListener('click', (e) => { e.stopPropagation(); const o = menu.classList.toggle('open'); btn.setAttribute('aria-expanded', o); });
+    document.addEventListener('click', (e) => { if (!wrap.contains(e.target)) menu.classList.remove('open'); });
+    wrap.querySelectorAll('[data-ws]').forEach((b) => b.addEventListener('click', async () => {
+      try { await api('/api/workspace/switch', { method: 'POST', body: { id: b.getAttribute('data-ws') } }); location.reload(); } catch (err) { alert(err.message); }
+    }));
+    wrap.querySelector('#tg-signout').addEventListener('click', async () => {
+      try { await fetch('/api/logout', { method: 'POST' }); } catch (_) {}
+      location.href = '/signin';
+    });
   }
 
   // Goal id -> Vision One solution ids it maps to.
@@ -97,11 +164,11 @@
       mid = '<div class="spacer"></div>';
     }
     return `<header class="topbar">
-      <a class="brand" href="/"><span class="brand-mark">AI</span><span style="display:flex;flex-direction:column;line-height:1.1"><span class="brand-name">TrendAI</span><span class="brand-sub">Vision One · Demo Center</span></span></a>
+      <a class="brand" href="/"><span class="brand-mark">HD</span><span style="display:flex;flex-direction:column;line-height:1.1"><span class="brand-name">Holodeck</span><span class="brand-sub">Security demos and tooling</span></span></a>
       ${mid}
       <div class="right">${right || `<a class="quiet" href="${exitHref}">Exit</a>`}</div>
     </header>`;
   }
 
-  window.TG = { esc, guard, api, GOALS, GOAL_SOL, solName, recommend, store, icon, topbar };
+  window.TG = { esc, guard, api, GOALS, GOAL_SOL, solName, recommend, store, icon, topbar, mountAccount };
 })();

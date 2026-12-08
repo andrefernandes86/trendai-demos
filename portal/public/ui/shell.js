@@ -1,4 +1,4 @@
-/* TrendAI Demo Platform — shell runtime shared by every portal page.
+/* Holodeck — shell runtime shared by every portal page.
  *
  * <body data-page="home|activity|connections|system|tool"> with
  *   <div class="shell"><aside class="side" id="side"></aside><main class="main">…</main></div>
@@ -26,6 +26,15 @@
     menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
     refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
     ai: '<rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 8V4M8 4h8M9 14h.01M15 14h.01"/>',
+    bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    cloud: '<path d="M17.5 19a4.5 4.5 0 0 0 .5-9 6 6 0 0 0-11.6-1.5A4 4 0 0 0 6.5 19z"/>',
+    key: '<circle cx="8" cy="15" r="5"/><path d="M11.5 11.5 21 2M17 6l3 3M14 9l2.5 2.5"/>',
+    eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+    play: '<path d="M7 4v16l13-8z"/>',
+    arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+    story: '<path d="M5 4h11l3 3v13H5z"/><path d="M9 9h6M9 13h6M9 17h3"/>',
   };
   const icon = (name, size = 16) =>
     `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.shield}</svg>`;
@@ -35,7 +44,7 @@
     const init = { ...opts, headers: { ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...(opts.headers || {}) } };
     if (init.body && typeof init.body !== 'string') init.body = JSON.stringify(init.body);
     const r = await fetch(path, init);
-    if (r.status === 401) { location.href = '/login'; throw new Error('Not signed in'); }
+    if (r.status === 401) { location.href = '/signin'; throw new Error('Not signed in'); }
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || d.detail || `HTTP ${r.status}`);
     return d;
@@ -54,7 +63,12 @@
   const demoById = (id) => demos().find((d) => d.id === id);
   const toolIdFromPath = () => (location.pathname.match(/^\/tool\/([^/]+)/) || [])[1] || '';
 
-  const CATEGORIES = ['Demo Tools', 'Business Tools', 'Other'];
+  // Console grouping: what you attack, what Vision One demos, and utilities.
+  const GROUPS = [
+    ['Attack targets', (d) => ['ai-target', 'vuln-api', 'struts-target'].includes(d.id)],
+    ['Vision One demos', (d) => !['ai-target', 'vuln-api', 'struts-target', 'siemcalc', 'smish'].includes(d.id)],
+    ['Sizing & awareness', (d) => ['siemcalc', 'smish'].includes(d.id)],
+  ];
 
   function navItem(href, ico, label, active, extra = '') {
     return `<a class="nav-item${active ? ' active' : ''}" href="${href}" data-label="${esc(label.toLowerCase())}"${active ? ' aria-current="page"' : ''}>${icon(ico)}<span class="grow">${esc(label)}</span>${extra}</a>`;
@@ -66,8 +80,8 @@
     const page = document.body.dataset.page;
     const toolId = toolIdFromPath();
     const host = session.hostLabel || location.host;
-    const groups = CATEGORIES.map((cat) => {
-      const items = demos().filter((d) => (d.category || 'Other') === cat).map((d) => {
+    const groups = GROUPS.map(([cat, match]) => {
+      const items = demos().filter(match).map((d) => {
         const active = page === 'tool' && toolId === d.id;
         let html = navItem(`/tool/${d.id}`, d.icon, d.short || d.title, active);
         if (active && d.sections && d.sections.length) {
@@ -80,22 +94,27 @@
     }).join('');
     const exp = session.expiresAt ? Math.max(0, Math.round((session.expiresAt - Date.now()) / 3600000)) : null;
     side.innerHTML = `
-      <a class="brand" href="/"><span class="brand-mark">AI</span><span style="min-width:0"><span class="brand-name">TrendAI <span>Demo Platform</span></span><span class="brand-host">${esc(host)}</span></span></a>
+      <a class="brand" href="/"><span class="brand-mark">HD</span><span style="min-width:0"><span class="brand-name"><span>Holodeck</span></span><span class="brand-host">${esc(host)}</span></span></a>
       <label class="side-search">${icon('search')}<input type="search" id="navSearch" aria-label="Search tools and settings" placeholder="Search"><span class="kbd">⌘K</span></label>
-      <div class="nav-group"><span class="nav-label">Workspace</span>
-        ${navItem('/', 'home', 'Home', page === 'home')}
+      <div class="nav-group"><span class="nav-label">Console</span>
+        ${navItem('/', 'bolt', 'Attack console', page === 'console' || page === 'run')}
+        ${navItem('/console/infrastructure', 'cloud', 'Infrastructure', page === 'infra')}
+        ${navItem('/console/coverage', 'eye', 'Detection coverage', page === 'coverage')}
         ${navItem('/activity', 'activity', 'Activity', page === 'activity', '<span class="nav-count" id="navBlocked" hidden></span>')}
       </div>
       ${groups}
       <div class="nav-group"><span class="nav-label">Platform</span>
         ${navItem('/connections', 'plug', 'Connections', page === 'connections')}
+        ${navItem('/workspace', 'user', 'Account & workspace', page === 'workspace')}
         ${navItem('/system', 'layers', 'Services & health', page === 'system')}
+        ${session.isOwner ? navItem('/trendai', 'shield', 'Service provider', false) : ''}
+        ${navItem('/welcome', 'story', 'Guided customer demo', false)}
       </div>
-      <div class="side-foot"><span class="avatar">${esc((session.username || 'a')[0].toUpperCase())}</span>
-        <span style="flex:1;min-width:0;display:flex;flex-direction:column"><span style="font-size:13px;font-weight:600">${esc(session.username || '')}</span><span class="muted" style="font-size:11.5px">${exp == null ? '' : `Session ends in ${exp} h`}</span></span>
+      <div class="side-foot"><span class="avatar">${esc(((session.login || session.username || 'a')[0] || 'a').toUpperCase())}</span>
+        <span style="flex:1;min-width:0;display:flex;flex-direction:column"><span style="font-size:13px;font-weight:600">${esc(session.login || session.username || '')}</span><span class="muted" style="font-size:11.5px">${session.isOwner ? 'Platform owner' : (exp == null ? 'Workspace' : `Session ends in ${exp} h`)}</span></span>
         <button class="icon-btn" id="signOut" type="button" aria-label="Sign out">${icon('logout')}</button></div>`;
 
-    document.getElementById('signOut').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/login'; };
+    document.getElementById('signOut').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/signin'; };
     const search = document.getElementById('navSearch');
     search.addEventListener('input', () => {
       const q = search.value.trim().toLowerCase();
@@ -114,7 +133,7 @@
     if (!document.querySelector('.mobile-bar')) {
       const bar = document.createElement('div');
       bar.className = 'mobile-bar';
-      bar.innerHTML = `<a class="brand" href="/"><span class="brand-mark">AI</span><span class="brand-name">TrendAI <span>Demo Platform</span></span></a><button class="icon-btn" type="button" aria-label="Menu" aria-expanded="false">${icon('menu')}</button>`;
+      bar.innerHTML = `<a class="brand" href="/"><span class="brand-mark">HD</span><span class="brand-name"><span>Holodeck</span></span></a><button class="icon-btn" type="button" aria-label="Menu" aria-expanded="false">${icon('menu')}</button>`;
       side.parentNode.insertBefore(bar, side);
       bar.querySelector('button').onclick = (ev) => { const open = side.classList.toggle('open'); ev.currentTarget.setAttribute('aria-expanded', String(open)); };
     }
@@ -131,14 +150,14 @@
     let session;
     try {
       session = await (await fetch('/api/session')).json();
-    } catch (_) { location.href = '/login'; return null; }
-    if (!session.authenticated) { location.href = '/login'; return null; }
-    if (session.mustChangePassword) { location.href = '/change-password'; return null; }
+    } catch (_) { location.href = '/signin'; return null; }
+    if (!session.authenticated) { location.href = '/signin'; return null; }
+    if (!session.hasWorkspace) { location.href = '/pending'; return null; }
     renderSide(session);
     return session;
   }
 
-  // ---- Demo Center navigation (industries / solutions / stories) ----
+  // ---- Holodeck navigation (industries / solutions / stories) ----
   const IND_ICON = {
     bank: '<path d="M3 10 12 4l9 6"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20h18"/>',
     heart: '<path d="M12 21s-7-4.4-9.3-9A5.3 5.3 0 0 1 12 6.6 5.3 5.3 0 0 1 21.3 12C19 16.6 12 21 12 21z"/>',
@@ -162,7 +181,7 @@
     const sol = C.SOLUTIONS.map((s) => link(`/solutions#${s.id}`, `<span class="grow">${esc(s.name)}</span>`,
       active.type === 'solutions' && active.id === s.id)).join('');
     side.innerHTML = `
-      <a class="brand" href="/"><span class="brand-mark">AI</span><span style="min-width:0"><span class="brand-name">TrendAI <span>Demo Center</span></span><span class="brand-host">${esc(host)}</span></span></a>
+      <a class="brand" href="/"><span class="brand-mark">HD</span><span style="min-width:0"><span class="brand-name"><span>Holodeck</span></span><span class="brand-host">${esc(host)}</span></span></a>
       <label class="side-search">${icon('search')}<input type="search" id="navSearch" aria-label="Search stories, industries and tools" placeholder="Search"></label>
       <div class="nav-group">
         ${link('/', `${icon('home')}<span class="grow">Home</span>`, active.type === 'home')}
@@ -173,18 +192,20 @@
       <div class="nav-group"><span class="nav-label">Admin</span>
         ${link('/tools', `${icon('layers')}<span class="grow">All tools</span>`, false)}
         ${link('/connections', `${icon('plug')}<span class="grow">Settings</span>`, false)}
+        ${link('/workspace', `${icon('plug')}<span class="grow">Account &amp; workspace</span>`, false)}
         ${link('/system', `${icon('activity')}<span class="grow">Services &amp; health</span>`, false)}
+        ${session.isOwner ? link('/trendai', `${icon('shield')}<span class="grow">Service provider</span>`, false) : ''}
       </div>
-      <div class="side-foot"><span class="avatar">${esc((session.username || 'a')[0].toUpperCase())}</span>
-        <span style="flex:1;min-width:0;display:flex;flex-direction:column"><span style="font-size:13px;font-weight:600">${esc(session.username || '')}</span><span class="muted" style="font-size:11.5px">Demo session</span></span>
+      <div class="side-foot"><span class="avatar">${esc(((session.login || session.username || 'a')[0] || 'a').toUpperCase())}</span>
+        <span style="flex:1;min-width:0;display:flex;flex-direction:column"><span style="font-size:13px;font-weight:600">${esc(session.login || session.username || '')}</span><span class="muted" style="font-size:11.5px">${session.isOwner ? 'Platform owner' : 'Workspace'}</span></span>
         <button class="icon-btn" id="signOut" type="button" aria-label="Sign out">${icon('logout')}</button></div>`;
-    document.getElementById('signOut').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/login'; };
+    document.getElementById('signOut').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/signin'; };
     const search = document.getElementById('navSearch');
     if (search) search.addEventListener('keydown', (e) => { if (e.key === 'Enter' && search.value.trim()) location.href = '/stories?q=' + encodeURIComponent(search.value.trim()); });
     if (!document.querySelector('.mobile-bar')) {
       const bar = document.createElement('div');
       bar.className = 'mobile-bar';
-      bar.innerHTML = `<a class="brand" href="/"><span class="brand-mark">AI</span><span class="brand-name">TrendAI <span>Demo Center</span></span></a><button class="icon-btn" type="button" aria-label="Menu">${icon('menu')}</button>`;
+      bar.innerHTML = `<a class="brand" href="/"><span class="brand-mark">HD</span><span class="brand-name"><span>Holodeck</span></span></a><button class="icon-btn" type="button" aria-label="Menu">${icon('menu')}</button>`;
       side.parentNode.insertBefore(bar, side);
       bar.querySelector('button').onclick = () => side.classList.toggle('open');
     }
@@ -192,9 +213,9 @@
 
   async function bootCenter(active) {
     let session;
-    try { session = await (await fetch('/api/session')).json(); } catch (_) { location.href = '/login'; return null; }
-    if (!session.authenticated) { location.href = '/login'; return null; }
-    if (session.mustChangePassword) { location.href = '/change-password'; return null; }
+    try { session = await (await fetch('/api/session')).json(); } catch (_) { location.href = '/signin'; return null; }
+    if (!session.authenticated) { location.href = '/signin'; return null; }
+    if (!session.hasWorkspace) { location.href = '/pending'; return null; }
     renderCenterNav(session, active || { type: 'home' });
     return session;
   }

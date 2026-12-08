@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Home · TrendAI Demo Platform</title>
+  <title>Home · Holodeck</title>
   <link rel="icon" href="/logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" />
@@ -109,7 +109,7 @@
           ['TrendAI Vision One', v.apiKeySet ? 'Connected' : 'Not set', `${region.label || v.region} · ${(region.api || '').replace('https://', '')}`, v.apiKeySet ? `key ${v.apiKeyHint}` : 'Add an API key'],
           ['AI Guard', keyState(ag.apiKeySet, conn.effective.aiGuardKeyFrom), `${ag.maxKb} KB chunks · ${ag.failClosed ? 'fail closed' : 'fail open'}`, ag.apiKeySet ? `key ${ag.apiKeyHint}` : (conn.effective.aiGuardKeyFrom === 'visionOne' ? 'uses the Vision One key' : 'Add an API key')],
           ['File Security', keyState(fs.apiKeySet, conn.effective.fileSecurityKeyFrom), `${fs.region} · PML ${fs.pml ? 'on' : 'off'}`, fs.apiKeySet ? `key ${fs.apiKeyHint}` : (conn.effective.fileSecurityKeyFrom === 'visionOne' ? 'uses the Vision One key' : 'Add an API key')],
-          ['Default LLM', def.baseUrl === 'http://ollama:11434' ? 'Bundled' : 'External', `${def.name || ''}${def.model ? ' · ' + def.model : ''}`, def.baseUrl || ''],
+          ['Default LLM', def.baseUrl ? 'Configured' : 'Not set', `${def.name || ''}${def.model ? ' · ' + def.model : ''}`, def.baseUrl || ''],
         ];
         document.getElementById('connGrid').innerHTML = cards.map(([k, st, v1, v2], i) => `
           <a class="card${i === 3 ? ' glow' : ''}" href="/connections" style="gap:8px;padding:16px">
@@ -121,7 +121,7 @@
 
       function renderHealth() {
         const chip = document.getElementById('healthChip');
-        const svcs = health.services.filter((s) => s.profile !== 'local-llm' || s.status === 'healthy');
+        const svcs = health.services;
         const ok = svcs.filter((s) => s.status === 'healthy').length;
         chip.className = 'chip lg ' + (ok === svcs.length ? 'ok' : 'warn');
         chip.innerHTML = `<span class="dot ${ok === svcs.length ? '' : 'warn'}"></span>${ok} of ${svcs.length} services healthy`;

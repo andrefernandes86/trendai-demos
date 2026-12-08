@@ -13,7 +13,7 @@ Architecture (mirrors the AI Scanner tool):
     memory only, never written to disk or returned to the client in
     plaintext:
       1. A Trend Vision One API key + region + read-only toggle.
-      2. An LLM endpoint (the bundled local Ollama, or any external
+      2. An LLM endpoint (any Ollama, vLLM or other
          OpenAI-compatible endpoint) that must support tool/function calling.
   - On every chat turn, the backend spawns `v1-mcp-server` as a subprocess,
     speaks MCP over its stdio, asks it for its live tool list, converts that
@@ -33,6 +33,7 @@ import asyncio
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -44,7 +45,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 APP_DIR = Path(__file__).parent
-OLLAMA_BASE = "http://ollama:11434"
+OLLAMA_BASE = os.environ.get("OLLAMA_BASE_URL", "").rstrip("/")
 V1_MCP_BIN = "/usr/local/bin/v1-mcp-server"
 REGIONS = ["us", "eu", "au", "jp", "sg", "in", "mea"]
 MAX_TOOL_ROUNDS = 6
@@ -55,7 +56,12 @@ app = FastAPI()
 # --- Settings (in-memory only) ------------------------------------------
 
 V1_SETTINGS: dict = {"api_key": "", "region": "us", "readonly": True}
-LLM_SETTINGS: dict = {"targetType": "ollama", "endpointUrl": "", "apiKey": "", "model": ""}
+# narrowTools: send only the tools relevant to the question. The full Vision One
+# MCP catalog is ~80 KB, which overflows a local model's context window and
+# can push the question out of a small context window. Off by default: the
+# keyword match can pick the wrong tools; the final answer is instead written
+# from a compact digest (see run_agent_turn). Turn on for very small contexts.
+LLM_SETTINGS: dict = {"targetType": "openai", "endpointUrl": "", "apiKey": "", "model": "", "narrowTools": False, "disableThinking": True}
 
 
 def mask_key(key: str) -> str:
@@ -120,6 +126,8 @@ def get_llm_settings():
         "endpointUrl": LLM_SETTINGS["endpointUrl"],
         "hasApiKey": bool(LLM_SETTINGS["apiKey"]),
         "model": LLM_SETTINGS["model"],
+        "narrowTools": LLM_SETTINGS.get("narrowTools", False),
+        "disableThinking": LLM_SETTINGS.get("disableThinking", True),
     }
 
 
@@ -138,6 +146,10 @@ async def save_llm_settings(body: dict):
     if api_key:
         LLM_SETTINGS["apiKey"] = api_key
     LLM_SETTINGS["model"] = str(body.get("model", "")).strip()
+    if "narrowTools" in body:
+        LLM_SETTINGS["narrowTools"] = bool(body["narrowTools"])
+    if "disableThinking" in body:
+        LLM_SETTINGS["disableThinking"] = bool(body["disableThinking"])
     return {"ok": True, **get_llm_settings()}
 
 
@@ -159,6 +171,8 @@ def normalize_openai_base(url: str) -> str:
 
 
 def ollama_list_models() -> list[dict]:
+    if not OLLAMA_BASE:
+        raise HTTPException(400, "No local Ollama: the LLM endpoint is set in Holodeck Connections.")
     try:
         with urllib.request.urlopen(f"{OLLAMA_BASE}/api/tags", timeout=10) as resp:
             data = json.load(resp)
@@ -177,7 +191,12 @@ def ollama_list_models() -> list[dict]:
 
 @app.get("/api/llm/local-models")
 def api_local_models():
-    return {"models": ollama_list_models()}
+    # There is no local Ollama by default (the LLM comes from Connections): report it,
+    # don't fail the page load with a 502.
+    try:
+        return {"models": ollama_list_models()}
+    except HTTPException as e:
+        return {"models": [], "error": e.detail}
 
 
 @app.post("/api/llm/target-models")
@@ -237,6 +256,34 @@ async def mcp_list_tools() -> list[dict]:
         raise
     except Exception as e:
         raise HTTPException(502, f"Could not start the Vision One MCP server: {e}")
+
+
+@app.post("/api/mcp/call")
+async def api_mcp_call(body: dict):
+    """Run ONE Vision One MCP tool and return its raw result. Holodeck uses
+    this to verify attack outcomes against the tenant. Always launched with
+    -readonly=true, whatever the chat's Write Mode, so it can only read."""
+    name = str(body.get("name", "")).strip()
+    args = body.get("arguments") or {}
+    if not name or not isinstance(args, dict):
+        raise HTTPException(400, "Provide 'name' and an 'arguments' object.")
+    params = v1_mcp_params()
+    params.args = [a for a in params.args if not a.startswith("-readonly")] + ["-readonly=true"]
+    t0 = time.monotonic()
+    try:
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                result = await asyncio.wait_for(session.call_tool(name, args), timeout=TOOL_CALL_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        raise HTTPException(504, f"{name} timed out after {TOOL_CALL_TIMEOUT_SECONDS}s")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"Vision One MCP server error: {e}")
+    text = "\n".join(p for p in (getattr(c, "text", "") for c in (result.content or [])) if p)
+    return {"tool": name, "arguments": args, "isError": bool(getattr(result, "isError", False)),
+            "result": text, "ms": int((time.monotonic() - t0) * 1000)}
 
 
 # Category label for each tool-name prefix, used purely for the Capabilities
@@ -418,7 +465,7 @@ def extract_raw_tool_calls(text: str) -> list[dict]:
     return calls
 
 
-# Small/local models (the bundled Ollama default) can't reliably pick the
+# Small/local models can't reliably pick the
 # right tool out of the full ~60-tool catalog even with the category
 # checkboxes left at "all" — verified directly: llama3.2:1b hallucinates
 # fake API calls with 60 tools in context, but calls the right tool
@@ -499,6 +546,10 @@ def mcp_tools_to_openai(tools: list[dict]) -> list[dict]:
     return out
 
 
+# None = not tried yet; False = this endpoint rejects reasoning_effort.
+_REASONING_PARAM_OK: bool | None = None
+
+
 async def llm_chat_completion(messages: list[dict], tools: list[dict]) -> dict:
     cfg = LLM_SETTINGS
     if cfg["targetType"] == "ollama":
@@ -515,13 +566,26 @@ async def llm_chat_completion(messages: list[dict], tools: list[dict]) -> dict:
         headers = {}
         if cfg["apiKey"]:
             headers["Authorization"] = "Bearer " + cfg["apiKey"]
+    payload = ({"model": model, "messages": messages, "tools": tools, "tool_choice": "auto"}
+               if tools else {"model": model, "messages": messages})
+    # Thinking models (gemma4, qwen3…) spend most of a small context window on
+    # reasoning and then return an empty answer; with reasoning off the same
+    # model answers in ~1s with fewer tokens. Endpoints that don't know the
+    # parameter (e.g. OpenAI non-reasoning models) are detected once and the
+    # request is retried without it.
+    global _REASONING_PARAM_OK
+    use_no_think = cfg.get("disableThinking", True) and _REASONING_PARAM_OK is not False
+    if use_no_think:
+        payload["reasoning_effort"] = "none"
     try:
         async with httpx.AsyncClient(timeout=180) as client:
-            resp = await client.post(
-                base + "/chat/completions",
-                json={"model": model, "messages": messages, "tools": tools, "tool_choice": "auto"},
-                headers=headers,
-            )
+            resp = await client.post(base + "/chat/completions", json=payload, headers=headers)
+            if use_no_think and resp.status_code == 400 and "reasoning" in resp.text.lower():
+                _REASONING_PARAM_OK = False
+                payload.pop("reasoning_effort", None)
+                resp = await client.post(base + "/chat/completions", json=payload, headers=headers)
+            elif use_no_think and resp.status_code < 400:
+                _REASONING_PARAM_OK = True
     except httpx.HTTPError as e:
         raise HTTPException(502, f"Could not reach the LLM endpoint: {e}")
     if resp.status_code >= 400:
@@ -534,6 +598,22 @@ async def llm_chat_completion(messages: list[dict], tools: list[dict]) -> dict:
 
 TOOL_CALL_TIMEOUT_SECONDS = 60
 CHAT_TURN_TIMEOUT_SECONDS = 240
+
+
+def compact_tool_result(text: str, max_items: int = 5) -> str:
+    """Shrink a Vision One tool result for the final-answer prompt: keep the
+    list totals and the scalar fields of the first few items, drop nested
+    objects and long strings. A 4 KB alert page becomes a few hundred chars."""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return str(text)[:600]
+    if isinstance(data, dict) and isinstance(data.get("items"), list):
+        head = {k: v for k, v in data.items() if k != "items" and not isinstance(v, (list, dict))}
+        head["items"] = [{k: v for k, v in it.items() if isinstance(v, (str, int, float, bool)) and len(str(v)) < 120}
+                         for it in data["items"][:max_items] if isinstance(it, dict)]
+        return json.dumps(head)
+    return json.dumps(data)[:900]
 
 
 async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: list[dict]) -> dict:
@@ -554,10 +634,12 @@ async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: lis
                 ]
                 if ACTIVE_CATEGORIES is not None:
                     mcp_tools = [t for t in mcp_tools if categorize_tool(t["name"]) in ACTIVE_CATEGORIES]
-                if LLM_SETTINGS["targetType"] == "ollama":
+                if LLM_SETTINGS["targetType"] == "ollama" or LLM_SETTINGS.get("narrowTools", False):
                     mcp_tools = auto_narrow_tools(user_msg, mcp_tools)
                 openai_tools = mcp_tools_to_openai(mcp_tools)
 
+                seen_calls: set[str] = set()
+                name_counts: dict[str, int] = {}
                 for _ in range(MAX_TOOL_ROUNDS):
                     completion = await llm_chat_completion(messages, openai_tools)
                     choices = completion.get("choices") or []
@@ -567,6 +649,18 @@ async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: lis
                     tool_calls = choice.get("tool_calls") or []
 
                     if tool_calls:
+                        # Small models often re-request a call they already made, burning the
+                        # rounds. Once a round is all repeats (or one tool has run 3 times),
+                        # stop gathering and answer from what we have.
+                        sigs = [((tc.get("function") or {}).get("name", "") + "|" +
+                                 ((tc.get("function") or {}).get("arguments") or "{}")) for tc in tool_calls]
+                        names = [(tc.get("function") or {}).get("name", "") for tc in tool_calls]
+                        if tool_call_log and (all(sg in seen_calls for sg in sigs)
+                                              or any(name_counts.get(n, 0) >= 3 for n in names)):
+                            break
+                        seen_calls.update(sigs)
+                        for n in names:
+                            name_counts[n] = name_counts.get(n, 0) + 1
                         messages.append(choice)
                     else:
                         raw_content = choice.get("content") or ""
@@ -598,6 +692,11 @@ async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: lis
                             )
                             CHAT_HISTORY.append({"role": "assistant", "content": diag})
                             return {"reply": diag, "toolCalls": tool_call_log, "grounded": bool(tool_call_log)}
+                        elif tool_call_log:
+                            # Tools were used: write the answer from a compact digest with the
+                            # question restated (below), so a long tool transcript can't push the
+                            # question out of the model's context or produce an empty reply.
+                            break
                         else:
                             final_text = raw_content or "(empty response)"
                             CHAT_HISTORY.append({"role": "assistant", "content": final_text})
@@ -639,12 +738,36 @@ async def run_agent_turn(user_msg: str, messages: list[dict], tool_call_log: lis
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc.get("id", ""),
-                            "content": result_text[:8000],
+                            # Keep each result small so the question stays inside the context window.
+                            "content": result_text[:3000],
                         })
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(502, f"Vision One MCP server error: {e}")
+
+    # Done gathering (or out of tool rounds). Answer once more with tools
+    # disabled over only the data fetched, so the model must answer the question.
+    # A compact prompt keeps it inside small context windows.
+    if tool_call_log:
+        digest = "\n\n".join(f"[{t['name']}]\n{compact_tool_result(t['result'])}" for t in tool_call_log[-6:])
+        final_msgs = [
+            {"role": "system", "content": "You are a Trend Vision One analyst. Answer only from the data provided. Be concise and "
+                                          "specific. In list results, totalCount is the total number of matching records; count "
+                                          "and items are only the first page returned. Ignore results that are errors."},
+            {"role": "user", "content": f"Question: {user_msg}\n\nVision One data already retrieved:\n{digest}\n\n"
+                                        "Answer the question now from this data. Do not ask to call tools."},
+        ]
+        for attempt in range(2):  # one retry: thinking models occasionally return empty content
+            try:
+                completion = await llm_chat_completion(final_msgs, [])
+                text = (((completion.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+                if text and "<tool_call>" not in text.lower():
+                    CHAT_HISTORY.append({"role": "assistant", "content": text})
+                    return {"reply": text, "toolCalls": tool_call_log, "grounded": True}
+                print(f"[agent] final answer attempt {attempt + 1}: empty or tool-call text", flush=True)
+            except HTTPException as e:
+                print(f"[agent] final answer attempt {attempt + 1} failed: {e.detail}", flush=True)
 
     fallback = (
         "I made several Vision One tool calls but didn't reach a final answer within the step limit. "

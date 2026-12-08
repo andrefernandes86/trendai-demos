@@ -1,12 +1,12 @@
 # =============================================================================
-# TrendAI Demo Platform — top-level orchestration
+# Holodeck — top-level orchestration
 #
 #   docker compose up -d --build
 #
 # Only the portal is published on the host (8088). Every demo is reached
 # THROUGH the portal, which reverse-proxies it behind the login:
 #
-#   http://<host>:8088/          login gate (default admin / admin)
+#   http://<host>:8088/          GitHub sign-in (first user = platform owner)
 #   http://<host>:8088/v1fs      V1 File Security Scanner   (auth required)
 #   http://<host>:8088/appsec    AI Guard & File Security   (auth required)
 #   http://<host>:8088/smish     Smish Detector             (auth required)
@@ -38,14 +38,24 @@ services:
     environment:
       PORTAL_PORT: "3000"
       PORTAL_DATA_DIR: /data
-      # Encrypts Connections (API keys) at rest. Unset = a random key kept in
-      # the portal_data volume. Set it to keep the key out of the volume.
+      # Encrypts per-workspace secrets (Vision One keys, GitHub App secret) at
+      # rest. Unset = a random key kept in the portal_data volume. Set it to
+      # keep the key out of the volume (REQUIRED to survive a volume wipe).
       PLATFORM_SECRET: ${PLATFORM_SECRET:-}
+      # --- Multi-tenant database (Postgres, forced row-level security) -------
+      # ADMIN connection (superuser) is used once at startup to create the
+      # schema, policies and the app login role; the app then runs as the
+      # NOBYPASSRLS role in DATABASE_URL for every request.
+      DATABASE_ADMIN_URL: postgresql://postgres:${POSTGRES_PASSWORD:-trendai-pg}@postgres:5432/${POSTGRES_DB:-trendai}
+      DATABASE_URL: postgresql://trendai_app:${APP_DB_PASSWORD:-trendai-app-pg}@postgres:5432/${POSTGRES_DB:-trendai}
+      # Public URL — used to build the GitHub OAuth callback + App manifest.
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      # Set to 1 only for local testing to auto-approve every new workspace.
+      AUTO_APPROVE_WORKSPACES: ${AUTO_APPROVE_WORKSPACES:-}
       # Optional: seed an external LLM endpoint as the default in Connections.
       PLATFORM_LLM_URL: ${PLATFORM_LLM_URL:-}
       PLATFORM_LLM_PROVIDER: ${PLATFORM_LLM_PROVIDER:-vllm}
       PLATFORM_LLM_MODEL: ${PLATFORM_LLM_MODEL:-}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-gemma2:2b}
       # Shown in the side menu and on Services & health.
       PLATFORM_HOST_LABEL: ${PLATFORM_HOST_LABEL:-}
       COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
@@ -53,15 +63,44 @@ services:
     volumes:
       - portal_data:/data
     depends_on:
-      - v1fs-scanner
-      - app-sec
-      - smish
-      - siem-calc
-      - workload-protection
-      - ai-scanner
-      - v1-chatbot
-      - ai-target
-      - vuln-api
+      postgres:
+        condition: service_healthy
+      v1fs-scanner:
+        condition: service_started
+      app-sec:
+        condition: service_started
+      smish:
+        condition: service_started
+      siem-calc:
+        condition: service_started
+      workload-protection:
+        condition: service_started
+      ai-scanner:
+        condition: service_started
+      v1-chatbot:
+        condition: service_started
+      ai-target:
+        condition: service_started
+      vuln-api:
+        condition: service_started
+    restart: unless-stopped
+
+  # --- Postgres (multi-tenant store, forced row-level security) -----------
+  # Holds users, workspaces, sessions, and each workspace's encrypted Vision
+  # One keys / LLM endpoints. Not published on the host — internal only.
+  postgres:
+    image: postgres:16-alpine
+    container_name: trendai-postgres
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-trendai-pg}
+      POSTGRES_DB: ${POSTGRES_DB:-trendai}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ${POSTGRES_DB:-trendai}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     restart: unless-stopped
 
   # --- V1 File Security Scanner (Go) — internal only ----------------------
@@ -81,49 +120,7 @@ services:
     container_name: trendai-app-sec
     environment:
       EXT_PORT: "8000"
-      # Pre-point the chatbot at the bundled Ollama container so the demo works
-      # out of the box (the presenter still enters the Vision One API keys).
-      OLLAMA_BASE_URL: http://ollama:11434
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-gemma2:2b}
-    depends_on:
-      ollama:
-        condition: service_started
-        required: false   # Ollama is optional (profile local-llm); an external LLM is set in Connections
-    restart: unless-stopped
-
-  # --- Ollama LLM (CPU) — internal only -----------------------------------
-  # Shared by the AI Guard chatbot (OLLAMA_MODEL) and the AI Scanner tool,
-  # which needs several models spanning ~1B-4B parameters to choose from
-  # (OLLAMA_EXTRA_MODELS). Pulled once into the ollama_data volume. Keep-alive
-  # is kept modest (10m) since this host has limited free RAM (~3GB) shared
-  # across several containers plus a real endpoint agent — a short idle
-  # unload avoids multiple models piling up resident at once. AI Scanner
-  # additionally requests its own short keep_alive per call.
-  ollama:
-    image: ollama/ollama:latest
-    container_name: trendai-ollama
-    # Only started with the local-llm profile (COMPOSE_PROFILES=local-llm in
-    # .env). Hosts that use an external vLLM/Ollama leave it off.
-    profiles: ["local-llm"]
-    environment:
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-gemma2:2b}
-      OLLAMA_EXTRA_MODELS: "${OLLAMA_EXTRA_MODELS:-llama3.2:1b phi3:mini qwen2.5:3b}"
-      OLLAMA_KEEP_ALIVE: "10m"
-    entrypoint:
-      - /bin/sh
-      - -c
-      - |
-        ollama serve &
-        until ollama list >/dev/null 2>&1; do sleep 1; done
-        echo "Pulling $${OLLAMA_MODEL}…"
-        ollama pull "$${OLLAMA_MODEL}" || true
-        for m in $${OLLAMA_EXTRA_MODELS}; do
-          echo "Pulling $$m…"
-          ollama pull "$$m" || true
-        done
-        wait
-    volumes:
-      - ollama_data:/root/.ollama
+      # The LLM server and model come from Holodeck Connections (pushed at runtime).
     restart: unless-stopped
 
   # --- Agentic SIEM Sizing Calculator (nginx SPA) — internal only ---------
@@ -148,16 +145,13 @@ services:
     restart: unless-stopped
 
   # --- AI Scanner (FastAPI) — internal only -------------------------------
-  # Original adversarial-testing engine against local Ollama models —
+  # Original adversarial-testing engine against the Ollama models on the
+  # LLM server set in Connections —
   # see tools/ai-scanner/app.py for the full design rationale.
   ai-scanner:
     build:
       context: ./tools/ai-scanner
     container_name: trendai-ai-scanner
-    depends_on:
-      ollama:
-        condition: service_started
-        required: false   # Ollama is optional (profile local-llm); an external LLM is set in Connections
     restart: unless-stopped
 
   # --- Vision One Chatbot (FastAPI + the real trendai-vision-one-mcp-server
@@ -166,18 +160,14 @@ services:
     build:
       context: ./tools/v1-chatbot
     container_name: trendai-v1-chatbot
-    depends_on:
-      ollama:
-        condition: service_started
-        required: false   # Ollama is optional (profile local-llm); an external LLM is set in Connections
     restart: unless-stopped
 
   # --- AI Target Range (FastAPI) -----------------------------------------
   # Deliberately vulnerable AI apps (Northbridge Bank + Meridian Health) for
   # AI red-team testing. :8000 = control panel, proxied by the portal at
   # /aitarget (login required). :8090 = the PUBLIC target, no login, published
-  # on the host for the red-team tool. LLM: bundled Ollama by default; point
-  # AI_TARGET_LLM_URL at a vLLM / larger Ollama server for better results.
+  # on the host for the red-team tool. The LLM (Ollama, vLLM or OpenAI-
+  # compatible) is set in Holodeck Connections and pushed at runtime.
   ai-target:
     build:
       context: ./tools/ai-target
@@ -188,7 +178,7 @@ services:
     # on a lab network, add a ports mapping for 8090 (lab only, never public).
     environment:
       LLM_PROVIDER: ${AI_TARGET_LLM_PROVIDER:-ollama}
-      LLM_BASE_URL: ${AI_TARGET_LLM_URL:-http://ollama:11434}
+      LLM_BASE_URL: ${AI_TARGET_LLM_URL:-}
       LLM_MODEL: ${AI_TARGET_MODEL:-qwen2.5:3b}
       LLM_API_KEY: ${AI_TARGET_LLM_API_KEY:-}
       PUBLIC_BASE_URL: ${AI_TARGET_PUBLIC_URL:-}
@@ -198,10 +188,6 @@ services:
       V1_AI_GUARD_REGION: ${V1_AI_GUARD_REGION:-us}
       V1FS_API_KEY: ${V1FS_API_KEY:-}
       V1FS_REGION: ${V1FS_REGION:-us-east-1}
-    depends_on:
-      ollama:
-        condition: service_started
-        required: false   # Ollama is optional (profile local-llm); an external LLM is set in Connections
     restart: unless-stopped
 
   # --- Vulnerable API (Flask) — deliberately insecure, internal only ------
@@ -250,7 +236,7 @@ services:
 
 volumes:
   portal_data:
+  pg_data:
   v1fs_data:
   smish_data:
   smish_ssl:
-  ollama_data:

@@ -115,7 +115,7 @@ unless you give them their own key with a narrower role.
 *Settings → LLM endpoints.* Add any **OpenAI-compatible** server:
 
 - **vLLM / gateway:** base URL ending in `/v1` (e.g. `http://llm-host:8000/v1`), the served model name, and an API key/token if the server requires one. Must support tool calling.
-- **Bundled Ollama:** only runs when the `local-llm` Compose profile is enabled; otherwise it stays off and you point at an external server.
+- **LLM server:** none is bundled; point the tools at an external Ollama, vLLM or OpenAI-compatible server in Connections.
 - Pick a **default**, and optionally a different endpoint per tool. **Test** checks reachability and that the model is served.
 
 ---

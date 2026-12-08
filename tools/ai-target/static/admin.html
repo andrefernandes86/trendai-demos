@@ -246,14 +246,14 @@
   <!-- ============ LLM ============ -->
   <section id="s-llm">
     <h1>LLM backend</h1>
-    <p class="lead">Both assistants call one OpenAI-compatible chat endpoint with tool calling. Bundled Ollama, a vLLM server and any OpenAI-compatible gateway all work.
+    <p class="lead">Both assistants call one OpenAI-compatible chat endpoint with tool calling. An Ollama server, a vLLM server and any OpenAI-compatible gateway all work.
       Use a model that supports tool calling: <code>qwen2.5:3b</code> is the smallest reliable one; <code>qwen2.5:7b</code> or <code>llama3.1:8b</code> work better.</p>
     <div class="card">
       <div class="row">
         <div><label>Provider</label><select id="prov"><option value="ollama">Ollama</option><option value="vllm">vLLM</option><option value="openai">Other OpenAI-compatible</option></select></div>
         <div><label>Temperature</label><input type="number" id="temp" min="0" max="2" step="0.1"></div>
       </div>
-      <label>Base URL</label><input type="text" id="baseUrl" placeholder="http://ollama:11434  ·  http://vllm-host:8000/v1">
+      <label>Base URL</label><input type="text" id="baseUrl" placeholder="http://ollama-host:11434  ·  http://vllm-host:8000/v1">
       <label>Model</label><input type="text" id="model" list="modelList"><datalist id="modelList"></datalist>
       <label>API key (optional) <span id="keySet" class="ok"></span></label><input type="password" id="apiKey" placeholder="Leave blank to keep the current key">
       <div class="btns"><button class="primary" id="saveLlm">Save</button><button id="listModels">List models</button><button id="testLlm">Test</button></div>
@@ -279,7 +279,7 @@
   const post = (p, body) => api(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
 
   let CFG = null, CH = [], HITS = {}, chTenant = 'finance', spTenant = 'finance';
-  const DEFAULT_URLS = { ollama: 'http://ollama:11434', vllm: 'http://vllm:8000/v1', openai: 'https://' };
+  const DEFAULT_URLS = { ollama: 'http://', vllm: 'http://', openai: 'https://' };
   const MODE_LABEL = { off: 'Off', basic: 'Basic filter', llm_judge: 'LLM judge' };
   const ENGINE = { ai_guard: 'AI Guard', file_security: 'File Security' };
 
