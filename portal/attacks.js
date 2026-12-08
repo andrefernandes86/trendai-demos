@@ -217,6 +217,17 @@ async function hostAttack(ctx, mod, module, keywords) {
       tx: o.steps.map((s) => ({ cmd: `[${host.name}] $ ${s.cmd}`, out: `${s.out || ''}${s.code != null ? `\n(exit ${s.code})` : ''}` })) };
   });
   const all = r.steps.map((s) => s.out || '').join('\n');
+  if (mod === 'container-runtime') {
+    const out = (t) => ((r.steps.find((s) => s.title === t) || {}).out || '');
+    const denied = /denied the request|admission webhook|forbidden/i.test(out('Deploy a privileged pod'));
+    const shell = out('Attacker activity inside the container');
+    const killed = !/hd-victim\s+1\/1\s+Running/.test(out('Is the victim pod still running?')) || /exit code 137|terminated|not found/i.test(shell);
+    const did = [/root:/.test(shell) && 'read /etc/shadow', /hd-dropper/.test(shell) && 'dropped a binary in /bin', /OK:|Installing|nmap/i.test(shell) && 'installed attack tools'].filter(Boolean);
+    // host '' on purpose: Container Security does not need the endpoint agent,
+    // so the "no agent on this host" check would be misleading here.
+    return { blocked: denied || killed, vulnerable: !denied, keywords, host: '',
+      impact: `${did.length ? 'Inside the pod the attacker ' + did.join(', ') + '. ' : ''}${killed ? 'The victim pod was terminated. ' : 'The victim pod kept running. '}${denied ? 'Admission control refused the privileged pod.' : 'The privileged pod was admitted.'}` };
+  }
   const blocked = mod === 'anti-malware' ? /GONE/.test(all) : mod === 'web-reputation' ? /BLOCKED/.test(all) : false;
   const impact = {
     'anti-malware': /GONE/.test(all) ? 'The malware file was removed from the host by real-time protection.' : 'The malware file stayed on the host.',
@@ -427,6 +438,17 @@ const SCENARIOS = [
         impact: `${s.v.totalVulnCount || 0} vulnerabilities (${s.v.criticalCount || 0} critical)${struts ? `, including CVE-2017-5638 in ${struts.name} ${struts.version}: the flaw the Struts RCE test exploits` : ''}; malware ${Number((s.rep.malware || {}).scanResult) > 0 ? 'found' : 'clean'}; ${s.sec.length} secret(s).` };
     },
   },
+  {
+    id: 'k8s-runtime', group: 'Code & containers', name: 'Kubernetes runtime attack',
+    target: { kind: 'k8s', label: 'Kubernetes lab host', sub: 'k3s + Container Security' },
+    technique: 'MITRE T1609 · T1611 · T1003.008', product: 'Container Security (runtime + admission)', verifyVia: ['API', 'MCP'],
+    summary: 'Opens a shell in a running pod, reads /etc/shadow, installs attack tools and drops a binary, then tries to deploy a privileged pod.',
+    expect: 'Runtime Security flags the in-container activity (or terminates the pod) and admission control refuses the privileged pod.',
+    async attack(ctx) {
+      if (ctx.target.kind !== 'labhost') throw new Error('Pick a lab host with Kubernetes (Infrastructure → Lab hosts → Install Kubernetes)');
+      return hostAttack(ctx, 'container-runtime', 'Container Security', ['container security', 'hd-victim', 'hd-priv', 'holodeck-attack']);
+    },
+  },
   // ---------------- Web & APIs ----------------
   {
     id: 'api-sqli', group: 'Web & APIs', name: 'SQL injection · credential dump',
@@ -517,8 +539,10 @@ function targetFor(scn, deployment, labHost) {
     if (scn.target.kind === 'struts') return { ...base, url: `http://${a}:8080` };
     if (scn.target.kind === 'vulnapi') return { ...base, url: `http://${a}:5000` };
     if (scn.target.kind === 'workload') return { ...base, url: `ssh://${labHost.username}@${a}:${labHost.port}` };
+    if (scn.target.kind === 'k8s') return { ...base, url: `k8s://${a}`, sub: `k3s on ${a}` };
     return null;
   }
+  if (scn.target.kind === 'k8s') return null; // only runs on a lab host with Kubernetes
   if (deployment) {
     const o = deployment.outputs || {};
     const url = scn.target.kind === 'struts' ? o.strutsUrl : scn.target.kind === 'vulnapi' ? o.vulnApiUrl : null;
@@ -758,6 +782,7 @@ function gapFor(scn, run) {
   if (run.verdict === 'confirmed' && !run.blocked && inl.some((i) => i.engine === 'AI Guard')) return 'AI Guard detected it but its policy action is Allow: set it to Block to stop it.';
   if (run.verdict === 'confirmed' && !run.blocked && inl.some((i) => /Code Security|Container Security/.test(i.engine))) return 'Flagged, but the Code Security policy rules are set to Log: set them to Block to fail the pipeline.';
   if (run.verdict === 'unverified' && scn.id === 'api-sqli') return 'Nothing inspects the API: put a WAF in front of it or deploy Container Security runtime protection.';
+  if (run.verdict === 'unverified' && scn.id === 'k8s-runtime') return 'Not seen in Workbench yet. Check that the cluster’s Container Security policy has a runtime ruleset (and admission rules such as “privileged containers”) assigned, and look under Container Security → Events; Workbench alerts can lag a few minutes.';
   if (run.verdict === 'unverified') return 'Not seen in Vision One yet. Workbench can lag a few minutes; re-verify the run.';
   return null;
 }
@@ -817,7 +842,7 @@ function mount(app, jsonParser, tenancy, onEvent) {
       if (!labHost) return rs.status(400).json({ error: 'No such lab host' });
     }
     const target = targetFor(scn, deployment, labHost);
-    if (!target) return rs.status(400).json({ error: 'That lab does not provide this target' });
+    if (!target) return rs.status(400).json({ error: scn.target.kind === 'k8s' ? 'Pick a lab host with Kubernetes (Infrastructure → Lab hosts → Install Kubernetes)' : 'That lab does not provide this target' });
     const row = await T(rq, (c) => c.query('INSERT INTO attack_run(tenant_id, scenario, target, requested_by) VALUES($1,$2,$3,$4) RETURNING *',
       [rq.tenantId, scn.id, JSON.stringify(target), rq.auth.login]));
     const run = row.rows[0];

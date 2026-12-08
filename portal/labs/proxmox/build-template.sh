@@ -9,6 +9,10 @@
 # agent (so Holodeck can read the VM's IP), and starts two deliberately
 # vulnerable lab targets on boot: Apache Struts (CVE-2017-5638) on :8080 and
 # the Vulnerable REST API on :5000. Keep clones on an isolated lab network.
+#
+# Holodeck sets each clone's SSH user, the console's SSH key and the IP
+# (static or DHCP) through Proxmox cloud-init, so the provisioning below is
+# VENDOR data: it runs alongside those settings instead of replacing them.
 set -euo pipefail
 
 VMID="${1:-9100}"
@@ -24,13 +28,19 @@ qm status "$VMID" >/dev/null 2>&1 && { echo "VM $VMID already exists; pick anoth
 mkdir -p "$(dirname "$IMG")" "$SNIP_DIR"
 [ -f "$IMG" ] || wget -q -O "$IMG" "$IMG_URL"
 
+# Snippets must be allowed on the 'local' storage for --cicustom.
+if ! awk '/^dir: local$/{f=1;next} /^[a-z]+: /{f=0} f && /content/' /etc/pve/storage.cfg | grep -q snippets; then
+  cur=$(awk '/^dir: local$/{f=1;next} /^[a-z]+: /{f=0} f && /content/{print $2}' /etc/pve/storage.cfg)
+  pvesm set local --content "${cur:-iso,vztmpl,backup},snippets"
+fi
+
 # First-boot provisioning: Docker, guest agent, the two targets.
 cat > "$SNIP_DIR/holodeck-targets.yaml" <<'CLOUD'
 #cloud-config
 package_update: true
 packages: [docker.io, qemu-guest-agent]
 write_files:
-  - path: /opt/vulnapi/app.py
+  - path: /opt/holodeck/vulnapi/app.py
     content: |
       from flask import Flask, request, jsonify
       import sqlite3
@@ -62,15 +72,15 @@ write_files:
       app.run(host="0.0.0.0", port=5000)
 runcmd:
   - systemctl enable --now qemu-guest-agent docker
-  - docker run -d --restart unless-stopped -p 8080:8080 --name struts andrefernandes86/demo-apachestruts-target
-  - docker run -d --restart unless-stopped -p 5000:5000 -v /opt/vulnapi:/app -w /app --name vulnapi python:3.12-slim sh -c "pip install -q flask && python app.py"
+  - docker run -d --restart unless-stopped -p 8080:8080 --name holodeck-struts andrefernandes86/demo-apachestruts-target
+  - docker run -d --restart unless-stopped -p 5000:5000 -v /opt/holodeck/vulnapi:/app -w /app --name holodeck-vulnapi python:3.12-slim sh -c "pip install -q flask && python app.py"
 CLOUD
 
 qm create "$VMID" --name holodeck-targets-template --memory 2048 --cores 2 \
   --net0 "virtio,bridge=$BRIDGE" --scsihw virtio-scsi-pci --agent enabled=1 --ostype l26 --tags holodeck
 qm importdisk "$VMID" "$IMG" "$STORAGE" >/dev/null
 qm set "$VMID" --scsi0 "$STORAGE:vm-$VMID-disk-0" --boot order=scsi0 --ide2 "$STORAGE:cloudinit" \
-  --ipconfig0 ip=dhcp --cicustom "user=local:snippets/holodeck-targets.yaml" --serial0 socket --vga serial0
+  --ipconfig0 ip=dhcp --ciuser holodeck --cicustom "vendor=local:snippets/holodeck-targets.yaml" --serial0 socket --vga serial0
 qm resize "$VMID" scsi0 +8G
 qm template "$VMID"
-echo "Template ready: VM $VMID. In Holodeck → Infrastructure → Proxmox, use Template VM ID $VMID."
+echo "Template ready: VM $VMID. In Holodeck → Infrastructure → Lab catalog → Proxmox, use Template VM ID $VMID."

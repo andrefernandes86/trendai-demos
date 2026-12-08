@@ -39,6 +39,13 @@
             <div class="actions"><button class="btn sm primary" id="saveAgent">Save installer</button><span class="msg" id="agentMsg"></span></div>
           </div>
         </div>
+        <div class="card">
+          <div style="display:flex;gap:11px;align-items:flex-start"><span class="ib blue" id="csIc"></span><span style="flex:1;min-width:0"><h3>Container Security Helm overrides</h3>
+            <div class="muted small" style="margin-top:3px">For the Kubernetes buttons on a lab host. Vision One → Cloud Security → Container Security → Container Inventory → Kubernetes → Add cluster, then copy the <span class="mono">overrides.yaml</span> it shows. Stored encrypted; its keys are masked in every transcript. Order: Install Docker → Install Kubernetes → Install Container Security.</div></span>
+            <span id="csState"></span></div>
+          <textarea id="csYaml" class="mono" rows="4" placeholder="Paste overrides.yaml to set or replace it"></textarea>
+          <div class="actions"><button class="btn sm primary" id="saveCs">Save overrides</button><span class="msg" id="csMsg"></span></div>
+        </div>
         <form class="card" id="addHost" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end">
           <label class="field">Name<input name="name" class="mono" placeholder="swp-lab-1" maxlength="40"></label>
           <label class="field">IP or host name<input name="address" class="mono" placeholder="192.168.1.60" required></label>
@@ -114,12 +121,13 @@
           <div style="display:flex;gap:11px;align-items:flex-start"><span class="ib red">${icon('target')}</span>
             <span style="flex:1;min-width:0"><h3>${esc(lab.name)}</h3><div class="muted small" style="margin-top:3px">${esc(lab.summary)}</div></span>
             <span class="chip mono">${provider.toUpperCase()}</span></div>
-          <div class="chips">${lab.provides.map((x) => `<span class="chip blue mono">${x === 'struts' ? 'APACHE STRUTS :8080' : 'VULNERABLE API :5000'}</span>`).join('')}<span class="chip mono">${esc(lab.cost)}</span></div>
+          <div class="chips">${lab.provides.map((x) => `<span class="chip blue mono">${({ struts: 'APACHE STRUTS :8080', vulnapi: 'VULNERABLE API :5000', labhost: 'LAB HOST · SSH' })[x] || esc(x)}</span>`).join('')}<span class="chip mono">${esc(lab.cost)}</span></div>
           <form class="lab-form" data-provider="${provider}" data-template="${esc(lab.id)}" style="display:flex;flex-direction:column;gap:10px">
             <label class="field">Lab name<input name="name" class="mono" maxlength="40" value="${provider}-lab-${Math.random().toString(36).slice(2, 6)}"></label>
-            ${lab.params.map((p) => p.options
-              ? `<label class="field">${esc(p.label)}<select name="${p.key}">${p.options.map((o) => `<option ${o === p.default ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`
-              : `<label class="field">${esc(p.label)}${p.hint ? `<span class="hint">${esc(p.hint)}</span>` : ''}<input name="${p.key}" class="mono" ${p.secret ? 'type="password" autocomplete="off"' : ''} ${p.required ? 'required' : ''} value="${p.key === 'allowedCidr' && egress ? esc(egress + '/32') : ''}"></label>`).join('')}
+            ${lab.params.map((p) => { const showIf = p.showIf ? ` data-show-if="${esc(Object.keys(p.showIf)[0])}=${esc(Object.values(p.showIf)[0])}"` : '';
+              return p.options
+              ? `<label class="field"${showIf}>${esc(p.label)}${p.hint ? `<span class="hint">${esc(p.hint)}</span>` : ''}<select name="${p.key}">${p.options.map((o) => `<option ${o === p.default ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`
+              : `<label class="field"${showIf}>${esc(p.label)}${p.hint ? `<span class="hint">${esc(p.hint)}</span>` : ''}<input name="${p.key}" class="mono" ${p.secret ? 'type="password" autocomplete="off"' : ''} ${p.required ? 'required' : ''} placeholder="${esc(p.placeholder || '')}" value="${p.key === 'allowedCidr' && egress ? esc(egress + '/32') : esc(p.default && !p.options ? p.default : '')}"></label>`; }).join('')}
             <div class="actions"><button class="btn primary sm" type="submit" ${ok ? '' : 'disabled'}>${icon('cloud', 14)} Deploy</button>
               ${ok ? '' : `<span class="muted small">Connect ${provider === 'aws' ? 'AWS' : 'Proxmox'} first</span>`}<span class="msg"></span></div>
           </form></div>`;
@@ -152,23 +160,31 @@
             await api('/api/integrations/' + kind, { method: 'DELETE' }); toast('Removed'); await loadAll();
           });
         });
+        // Fields that only apply to one choice (e.g. static IP settings).
+        document.querySelectorAll('.lab-form').forEach((f) => {
+          const sync = () => f.querySelectorAll('[data-show-if]').forEach((el) => {
+            const [k, v] = el.dataset.showIf.split('='); const src = f.querySelector(`[name="${k}"]`);
+            el.hidden = !src || src.value !== v; el.querySelectorAll('input,select').forEach((i) => { i.disabled = el.hidden; });
+          });
+          f.addEventListener('change', sync); sync();
+        });
         document.querySelectorAll('.lab-form').forEach((f) => f.addEventListener('submit', async (e) => {
           e.preventDefault();
           const msg = f.querySelector('.msg'); msg.className = 'msg'; msg.textContent = 'Starting…';
           const { name, ...params } = Object.fromEntries(new FormData(f).entries());
-          try { await api('/api/labs/deploy', { method: 'POST', body: { provider: f.dataset.provider, template: f.dataset.template, name, params } }); msg.textContent = ''; toast('Deploying — this takes a few minutes'); loadDeps(); }
+          try { await api('/api/labs/deploy', { method: 'POST', body: { provider: f.dataset.provider, template: f.dataset.template, name, params } }); msg.textContent = ''; toast('Deploying — this takes a few minutes'); loadDeps(); setTimeout(loadHosts, 1000); }
           catch (err) { msg.className = 'msg error'; msg.textContent = err.message; loadDeps(); }
         }));
       }
 
-      let depTimer = null;
+      let depTimer = null; let depPolling = false;
       async function loadDeps() {
         const d = await api('/api/labs/deployments');
         const live = d.deployments.filter((x) => x.status !== 'deleted');
         document.getElementById('depH').textContent = live.length ? `${live.length} active` : '';
         document.getElementById('deps').innerHTML = d.deployments.length ? d.deployments.map((x) => {
           const o = x.outputs || {};
-          const targets = x.status === 'ready' ? [o.strutsUrl && `<span class="mono">${esc(o.strutsUrl)}</span> <span class="muted">struts</span>`, o.vulnApiUrl && `<span class="mono">${esc(o.vulnApiUrl)}</span> <span class="muted">api</span>`].filter(Boolean).join('<br>') : '<span class="muted">—</span>';
+          const targets = x.status === 'ready' ? [o.strutsUrl && `<span class="mono">${esc(o.strutsUrl)}</span> <span class="muted">struts</span>`, o.vulnApiUrl && `<span class="mono">${esc(o.vulnApiUrl)}</span> <span class="muted">api</span>`, o.sshUser && `<span class="mono">ssh ${esc(o.sshUser)}@${esc(o.publicIp)}</span> <span class="muted">lab host</span>`].filter(Boolean).join('<br>') : '<span class="muted">—</span>';
           return `<tr><td><div class="nm">${esc(x.name)}</div><div class="meta">${esc(x.provider)} · ${esc(x.template)}${o.hostname ? ' · host ' + esc(o.hostname) : ''}</div></td>
             <td><span class="${statusLight(x.status)}"></span> <span class="mono" style="font-size:12px">${esc(x.status.toUpperCase())}</span><div class="meta" style="max-width:340px;white-space:normal">${esc(x.message || '')}</div></td>
             <td class="tgt">${targets}</td>
@@ -180,17 +196,23 @@
           try { await api('/api/labs/deployments/' + b.dataset.del, { method: 'DELETE' }); toast('Tearing down'); loadDeps(); } catch (err) { toast(err.message); }
         }));
         clearTimeout(depTimer);
-        if (d.deployments.some((x) => ['creating', 'deleting'].includes(x.status))) depTimer = setTimeout(loadDeps, 8000);
+        const busy = d.deployments.some((x) => ['creating', 'deleting'].includes(x.status));
+        if (depPolling && !busy) loadHosts().catch(() => {}); // a created VM was just added (or removed) as a lab host
+        depPolling = busy;
+        if (busy) depTimer = setTimeout(loadDeps, 8000);
       }
 
       // ---------------- lab hosts ----------------
       let ACTIONS = {}; let jobTimer = null; const openJob = {};
       const ORDER = ['check', 'install-docker', 'deploy-targets', 'install-agent', 'agent-status', 'start-targets', 'stop-targets', 'remove-targets'];
+      const K8S_ORDER = ['install-k8s', 'install-container-security', 'k8s-status', 'remove-container-security', 'remove-k8s'];
+      const RELOAD = ['check', 'deploy-targets', 'remove-targets', 'install-agent', 'install-k8s', 'remove-k8s', 'install-container-security', 'remove-container-security'];
       const stLight = (st) => ({ done: 'light', running: 'light run', warn: 'light warn', error: 'light bad' }[st] || 'light off');
-      document.getElementById('keyIc').innerHTML = icon('key'); document.getElementById('agentIc').innerHTML = icon('shield');
+      document.getElementById('keyIc').innerHTML = icon('key'); document.getElementById('agentIc').innerHTML = icon('shield'); document.getElementById('csIc').innerHTML = icon('server');
 
       async function loadKeys() {
-        const [k, a] = await Promise.all([api('/api/labhosts/ssh-key'), api('/api/labhosts/agent-installer')]);
+        const [k, a, cs] = await Promise.all([api('/api/labhosts/ssh-key'), api('/api/labhosts/agent-installer'), api('/api/labhosts/container-security')]);
+        document.getElementById('csState').innerHTML = cs.set ? `<span class="chip ok mono">SAVED · ${cs.lines} LINES</span>` : '<span class="chip mono">NOT SET</span>';
         document.getElementById('pubKey').textContent = k.publicKey;
         document.getElementById('keyFp').textContent = k.fingerprint;
         document.getElementById('agentState').innerHTML = a.set ? `<span class="chip ok mono">SAVED · ${a.lines} LINES</span>` : '<span class="chip mono">NOT SET</span>';
@@ -204,6 +226,11 @@
         try { await api('/api/labhosts/agent-installer', { method: 'PUT', body: { linux: document.getElementById('agentScript').value } }); document.getElementById('agentScript').value = ''; m.className = 'msg ok'; m.textContent = 'Saved'; loadKeys(); }
         catch (e) { m.className = 'msg error'; m.textContent = e.message; }
       };
+      document.getElementById('saveCs').onclick = async () => {
+        const m = document.getElementById('csMsg'); m.className = 'msg';
+        try { await api('/api/labhosts/container-security', { method: 'PUT', body: { overrides: document.getElementById('csYaml').value } }); document.getElementById('csYaml').value = ''; m.className = 'msg ok'; m.textContent = 'Saved'; loadKeys(); }
+        catch (e) { m.className = 'msg error'; m.textContent = e.message; }
+      };
       document.getElementById('authKind').onchange = (e) => { document.getElementById('pwField').hidden = e.target.value !== 'password'; };
       document.getElementById('addHost').onsubmit = async (e) => {
         e.preventDefault(); const m = document.getElementById('addMsg'); m.className = 'msg'; m.textContent = '';
@@ -214,17 +241,20 @@
 
       function hostCard(h) {
         const f = h.facts || {};
-        const facts = [['host', f.hostname], ['os', f.os], ['docker', f.docker], ['agent', f.agent], ['targets', f.targets != null ? (f.targets ? `${f.targets} running` : 'none') : ''], ['host key', f.hostKey]]
+        const facts = [['host', f.hostname], ['os', f.os], ['docker', f.docker], ['agent', f.agent], ['targets', f.targets != null ? (f.targets ? `${f.targets} running` : 'none') : ''], ['k8s', f.k8s], ['cs', f.containerSecurity], ['host key', f.hostKey]]
           .filter(([, v]) => v).map(([k, v]) => `<span style="color:var(--muted)">${k.padEnd(8, ' ')}</span> ${esc(v)}`).join('<br>');
+        const btn = (a) => `<button class="btn sm${['install-agent', 'deploy-targets', 'install-k8s', 'install-container-security'].includes(a) ? ' primary' : ''}" data-act="${a}" title="${esc((ACTIONS[a] || {}).what || '')}">${esc((ACTIONS[a] || {}).label || a)}</button>`;
+        const via = h.provider === 'proxmox' ? ' · <span class="chip blue mono">CREATED BY CONSOLE</span>' : '';
         const agentChip = f.agent === 'running' ? '<span class="chip ok mono">AGENT RUNNING</span>' : f.agent === 'installed' ? '<span class="chip blue mono">AGENT INSTALLED</span>' : f.agent ? '<span class="chip warn mono">NO AGENT</span>' : '';
         return `<div class="panel" data-host="${esc(h.id)}">
           <div class="panel-h"><span class="t"><span class="${h.status === 'reachable' ? 'light' : h.status === 'unreachable' ? 'light bad' : 'light off'}"></span>&nbsp; ${esc(h.name)}</span>
-            <span class="h">${esc(h.username)}@${esc(h.address)}:${esc(h.port)} · ${h.auth_kind === 'password' ? 'password' : 'console key'} ${agentChip}</span></div>
+            <span class="h">${esc(h.username)}@${esc(h.address)}:${esc(h.port)} · ${h.auth_kind === 'password' ? 'password' : 'console key'} ${agentChip}${f.k8s === 'running' ? ' <span class="chip blue mono">K8S</span>' : ''}${f.containerSecurity === 'running' ? ' <span class="chip ok mono">CONTAINER SECURITY</span>' : ''}${via}</span></div>
           <div class="panel-b" style="display:flex;flex-wrap:wrap;gap:16px">
             <div class="mono" style="flex:1 1 280px;font-size:12px;line-height:1.75;color:var(--text-2);min-width:0;overflow-wrap:anywhere">${facts || '<span style="color:var(--muted)">Press Check connection.</span>'}</div>
-            <div style="flex:2 1 420px;display:flex;flex-wrap:wrap;gap:8px;align-content:flex-start">
-              ${ORDER.map((a) => `<button class="btn sm${a === 'install-agent' || a === 'deploy-targets' ? ' primary' : ''}" data-act="${a}" title="${esc((ACTIONS[a] || {}).what || '')}">${esc((ACTIONS[a] || {}).label || a)}</button>`).join('')}
-              <button class="btn sm danger" data-rm="1">Remove host</button>
+            <div style="flex:2 1 420px;display:flex;flex-direction:column;gap:10px;min-width:0">
+              <div><div class="nav-label" style="padding:0 0 6px">Server &amp; workload</div><div style="display:flex;flex-wrap:wrap;gap:8px">${ORDER.map(btn).join('')}</div></div>
+              <div><div class="nav-label" style="padding:0 0 6px">Kubernetes &amp; Container Security</div><div style="display:flex;flex-wrap:wrap;gap:8px">${K8S_ORDER.map(btn).join('')}</div></div>
+              <div><button class="btn sm danger" data-rm="1">Remove host</button></div>
             </div>
           </div>
           <div class="job" id="job-${esc(h.id)}"></div>
@@ -260,7 +290,7 @@
           ${(j.steps || []).map((s) => `<div class="tx"><div class="tx-h"><span class="${stLight(s.status)}"></span>&nbsp; ${esc(s.title)}${s.code != null ? ` · exit ${s.code}` : ''}${s.ms != null ? ` · ${s.ms} ms` : ''}</div>
             <pre class="tx-cmd">$ ${esc(s.cmd || '')}</pre>${s.out != null ? `<pre class="tx-out">${esc(s.out)}</pre>` : ''}</div>`).join('')}</div>`;
         if (j.status === 'running') { clearTimeout(jobTimer); jobTimer = setTimeout(() => showJob(hostId, jobId), 1500); }
-        else if (j.action === 'check' || j.action === 'deploy-targets' || j.action === 'remove-targets' || j.action === 'install-agent') { setTimeout(loadHosts, 300); }
+        else if (RELOAD.includes(j.action)) { setTimeout(loadHosts, 300); }
       }
 
       await loadAll();

@@ -17,10 +17,12 @@
  */
 
 const fs = require('fs');
+const net = require('net');
 const path = require('path');
 const https = require('https');
 const db = require('./db');
 const secrets = require('./secrets');
+const labhosts = require('./labhosts');
 
 const KINDS = ['aws', 'proxmox'];
 const LABS = {
@@ -36,14 +38,32 @@ const LABS = {
     ],
   }],
   proxmox: [{
-    id: 'holodeck-targets-vm', name: 'Attack targets VM',
-    summary: 'Clones your Holodeck template VM (prepared once with labs/proxmox/build-template.sh), starts it and finds its IP.',
-    provides: ['struts', 'vulnapi'], cost: 'Your own hardware',
+    id: 'holodeck-targets-vm', name: 'Lab VM (attack targets + lab host)',
+    summary: 'Clones your Holodeck template (prepared once with labs/proxmox/build-template.sh), sets its IP and the console SSH key through cloud-init, starts it, and adds it under Lab hosts so every button works on it right away.',
+    provides: ['struts', 'vulnapi', 'labhost'], cost: 'Your own hardware',
     params: [
-      { key: 'templateVmid', label: 'Template VM ID', required: true, hint: 'The VM template built with build-template.sh.', pattern: '^\\d{3,9}$' },
+      { key: 'templateVmid', label: 'Template VM ID', required: true, hint: 'The VM template built with build-template.sh.', pattern: '^\\d{3,9}$', placeholder: '9100' },
+      { key: 'ipMode', label: 'IP address', options: ['dhcp', 'static'], default: 'static', hint: 'Static is recommended: you know the address before it boots.' },
+      { key: 'ipCidr', label: 'Static IP / prefix', showIf: { ipMode: 'static' }, placeholder: '192.168.1.60/24', pattern: '^(\\d{1,3}\\.){3}\\d{1,3}/([89]|[12]\\d|3[0-2])$' },
+      { key: 'gateway', label: 'Gateway', showIf: { ipMode: 'static' }, placeholder: '192.168.1.1', pattern: '^(\\d{1,3}\\.){3}\\d{1,3}$' },
+      { key: 'dns', label: 'DNS server (optional)', showIf: { ipMode: 'static' }, placeholder: '192.168.1.1', pattern: '^(\\d{1,3}\\.){3}\\d{1,3}$' },
+      { key: 'bridge', label: 'Network bridge (optional)', hint: 'Leave empty to keep the template’s.', placeholder: 'vmbr0', pattern: '^[A-Za-z0-9._-]{1,15}$' },
+      { key: 'vlan', label: 'VLAN tag (optional)', placeholder: '40', pattern: '^\\d{1,4}$' },
+      { key: 'sshUser', label: 'SSH user', default: 'holodeck', pattern: '^[a-z_][a-z0-9_-]{0,31}$', hint: 'Created by cloud-init with passwordless sudo and the console key.' },
       { key: 'cores', label: 'CPU cores', options: ['1', '2', '4'], default: '2' },
-      { key: 'memory', label: 'Memory (MB)', options: ['1024', '2048', '4096'], default: '2048' },
+      { key: 'memory', label: 'Memory (MB)', options: ['2048', '4096', '8192'], default: '4096', hint: '4096+ if you will install Kubernetes and Container Security.' },
+      { key: 'registerHost', label: 'Add it under Lab hosts', options: ['yes', 'no'], default: 'yes' },
     ],
+    validate(p) {
+      if (p.ipMode === 'static') {
+        if (!p.ipCidr || !p.gateway) throw new Error('A static IP needs the IP/prefix and the gateway');
+      } else { delete p.ipCidr; delete p.gateway; delete p.dns; }
+      for (const k of ['ipCidr', 'gateway', 'dns']) {
+        if (p[k] && p[k].split('/')[0].split('.').some((o) => Number(o) > 255)) throw new Error(`${k === 'ipCidr' ? 'Static IP' : k} is not a valid address`);
+      }
+      if (p.vlan && !(Number(p.vlan) >= 1 && Number(p.vlan) <= 4094)) throw new Error('VLAN tag must be 1-4094');
+      if (p.vlan && !p.bridge) throw new Error('Set the bridge when using a VLAN tag');
+    },
   }],
 };
 const LAB_BY_ID = Object.fromEntries(Object.entries(LABS).flatMap(([p, ls]) => ls.map((l) => [p + ':' + l.id, { ...l, provider: p }])));
@@ -185,8 +205,21 @@ async function pveWaitTask(d, upid, maxMs = 15 * 60000) {
 }
 
 // Clone → configure → start run in the background; progress lands on the row.
+/** The cloud-init + hardware settings applied to a fresh clone. */
+function pveVmConfig(p, dep, publicKey) {
+  const cfg = { cores: p.cores || 2, memory: p.memory || 4096, tags: 'holodeck', description: `Holodeck lab ${dep.id}`,
+    ciuser: p.sshUser || 'holodeck',
+    // Proxmox wants sshkeys URL-encoded inside the (also encoded) form body.
+    sshkeys: encodeURIComponent(publicKey + '\n').replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()),
+    ipconfig0: p.ipMode === 'static' ? `ip=${p.ipCidr},gw=${p.gateway}` : 'ip=dhcp' };
+  if (p.ipMode === 'static' && p.dns) cfg.nameserver = p.dns;
+  if (p.bridge) cfg.net0 = `virtio,bridge=${p.bridge}${p.vlan ? ',tag=' + p.vlan : ''}`;
+  return cfg;
+}
+
 async function pveDeploy(d, lab, dep, update) {
   const p = dep.params;
+  const { publicKey } = await labhosts.consoleKey(dep.tenant_id);
   const vmid = String(await pve(d, 'GET', '/cluster/nextid'));
   const name = `hd-${slug(dep.name)}`.slice(0, 40);
   const node = encodeURIComponent(d.node);
@@ -195,9 +228,10 @@ async function pveDeploy(d, lab, dep, update) {
       await update({ external_id: `${d.node}/${vmid}`, message: `Cloning template ${p.templateVmid} → VM ${vmid}` });
       const upid = await pve(d, 'POST', `/nodes/${node}/qemu/${encodeURIComponent(p.templateVmid)}/clone`, { newid: vmid, name, full: 1 });
       await pveWaitTask(d, upid);
-      await pve(d, 'POST', `/nodes/${node}/qemu/${vmid}/config`, { cores: p.cores || 2, memory: p.memory || 2048, tags: 'holodeck', description: `Holodeck lab ${dep.id}` });
+      await update({ message: `Configuring VM ${vmid}: ${p.ipMode === 'static' ? 'IP ' + p.ipCidr : 'DHCP'}, user ${p.sshUser || 'holodeck'}, console SSH key` });
+      await pve(d, 'POST', `/nodes/${node}/qemu/${vmid}/config`, pveVmConfig(p, dep, publicKey));
       await pve(d, 'POST', `/nodes/${node}/qemu/${vmid}/status/start`);
-      await update({ message: `VM ${vmid} started; waiting for the guest agent to report an IP` });
+      await update({ message: p.ipMode === 'static' ? `VM ${vmid} started; waiting for SSH on ${p.ipCidr.split('/')[0]}` : `VM ${vmid} started; waiting for the guest agent to report an IP` });
     } catch (e) { await update({ status: 'failed', message: e.message }); }
   })();
   return { externalId: `${d.node}/${vmid}`, message: `Cloning into VM ${vmid}` };
@@ -211,16 +245,30 @@ async function pveRefresh(d, dep) {
   catch (e) { if (/HTTP (404|500)/.test(e.message) && dep.status === 'deleting') return { status: 'deleted', message: 'VM removed' }; throw e; }
   if (dep.status === 'deleting') return { status: 'deleting', message: `VM ${vmid}: ${cur.status}` };
   if (cur.status !== 'running') return { status: 'creating', message: `VM ${vmid}: ${cur.status}` };
+  const p = dep.params || {};
+  const ready = async (ip) => {
+    if (!(await tcpOpen(ip, 22))) return { status: 'creating', message: `VM ${vmid} running at ${ip}; waiting for SSH (first boot installs packages, a few minutes)` };
+    return { status: 'ready', message: `VM ${vmid} running at ${ip}`,
+      outputs: { publicIp: ip, hostname: cur.name, vmid, node, sshUser: p.sshUser || 'holodeck', strutsUrl: `http://${ip}:8080`, vulnApiUrl: `http://${ip}:5000` } };
+  };
+  if (p.ipMode === 'static' && p.ipCidr) return ready(p.ipCidr.split('/')[0]);
   try {
     const ifs = await pve(d, 'GET', `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/agent/network-get-interfaces`);
     const ip = ((ifs && ifs.result) || []).flatMap((i) => i['ip-addresses'] || [])
       .map((a) => a['ip-address']).find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a) && !a.startsWith('127.'));
     if (!ip) return { status: 'creating', message: `VM ${vmid} running; no IPv4 yet` };
-    return { status: 'ready', message: `VM ${vmid} running at ${ip}`,
-      outputs: { publicIp: ip, hostname: cur.name, vmid, node, strutsUrl: `http://${ip}:8080`, vulnApiUrl: `http://${ip}:5000` } };
+    return ready(ip);
   } catch (_) {
     return { status: 'creating', message: `VM ${vmid} running; guest agent not answering yet` };
   }
+}
+
+function tcpOpen(host, port, ms = 3000) {
+  return new Promise((resolve) => {
+    const s = net.connect({ host, port, timeout: ms });
+    const done = (v) => { s.destroy(); resolve(v); };
+    s.on('connect', () => done(true)); s.on('timeout', () => done(false)); s.on('error', () => done(false));
+  });
 }
 
 async function pveTeardown(d, dep) {
@@ -273,6 +321,7 @@ function cleanParams(lab, raw) {
     if (p.key === 'allowedCidr' && /^0\.0\.0\.0\/0$/.test(v)) throw new Error('0.0.0.0/0 would expose vulnerable targets to the internet');
     if (v) out[p.key] = v.slice(0, 4000);
   }
+  if (lab.validate) lab.validate(out);
   return out;
 }
 
@@ -336,6 +385,12 @@ function mount(app, jsonParser, tenancy, onEvent) {
     if (r.status === dep.status && r.message === dep.message && !r.outputs) return dep;
     const upd = await T(req, (c) => c.query(`UPDATE lab_deployment SET status=$2, message=$3, outputs=COALESCE($4::jsonb, outputs), updated_at=now()
       WHERE id=$1 RETURNING *`, [dep.id, r.status, r.message || null, r.outputs ? JSON.stringify(r.outputs) : null]));
+    // A VM the console created becomes a lab host (console key, pinned on first SSH).
+    if (r.status === 'ready' && dep.status !== 'ready' && dep.provider === 'proxmox' && (dep.params || {}).registerHost !== 'no' && r.outputs) {
+      await labhosts.registerFromDeployment(req.tenantId, dep, r.outputs.publicIp, r.outputs.sshUser || 'holodeck').catch(() => {});
+      if (onEvent) onEvent(req.tenantId, { tool: 'infrastructure', event: `Lab host added: ${dep.name}`, detail: `created on Proxmox · ${r.outputs.publicIp}`, source: 'console' });
+    }
+    if (r.status === 'deleted') await labhosts.unregisterDeployment(req.tenantId, dep.id);
     return upd.rows[0] || dep;
   }
 
@@ -386,6 +441,7 @@ function mount(app, jsonParser, tenancy, onEvent) {
     if (!d) return res.status(400).json({ error: 'The integration was removed; delete the resources in the provider console' });
     try {
       const t = await PROVIDER[dep.provider].teardown(d, dep);
+      await labhosts.unregisterDeployment(req.tenantId, dep.id);
       await T(req, (c) => c.query('UPDATE lab_deployment SET status=$2, message=$3, updated_at=now() WHERE id=$1', [dep.id, t.status, t.message]));
       if (onEvent) onEvent(req.tenantId, { tool: 'infrastructure', event: `Tearing down ${dep.name}`, detail: dep.provider, source: req.auth.login });
       res.json({ ok: true });
@@ -393,4 +449,4 @@ function mount(app, jsonParser, tenancy, onEvent) {
   });
 }
 
-module.exports = { mount, LABS };
+module.exports = { mount, LABS, _internal: { cleanParams, pveVmConfig, LAB_BY_ID } };
